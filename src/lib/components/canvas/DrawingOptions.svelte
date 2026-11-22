@@ -6,7 +6,8 @@
     import trash from '$lib/images/icons/tacho.svg';
     import trashPressed from '$lib/images/icons/tacho_click.svg';
     import { boardActions, canvasParams } from '$lib/stores/boardStore';
-    import { BUILTIN_BRUSHES } from '$lib/andiamo2/pinceles';
+    import { allBrushes } from '$lib/stores/brushStore';
+    import BrushStudioDialog from '$lib/components/dialogs/BrushStudioDialog.svelte';
     import {
         MAX_ERASE_DURATION_MS,
         MAX_SCALE,
@@ -32,6 +33,7 @@
     let brushFloatingOption;
     let modeFloatingOption;
     let colorFloatingOption;
+    let brushStudioOpen = false;
 
     const colors = STROKE_COLORS;
     const _layers = [0, 1, 2, 3];
@@ -89,6 +91,11 @@
         }
         $canvasParams.brushId = brushId;
         brushFloatingOption?.closeOptions();
+    }
+
+    function openBrushStudio() {
+        brushFloatingOption?.closeOptions();
+        brushStudioOpen = true;
     }
 
     function setMode(mode) {
@@ -176,7 +183,7 @@
                 <div class="brushes-selector" transition:fade={{ delay: 40, duration: 150 }}>
                     <div class="drawer-title">{isEs ? 'Pinceles' : 'Brushes'}</div>
                     <div class="brushes-grid">
-                        {#each BUILTIN_BRUSHES as brush}
+                        {#each $allBrushes as brush}
                             <button
                                 type="button"
                                 class="brush-option"
@@ -185,10 +192,21 @@
                                 title={isEs ? brush.descripcion : brush.descripcionEn}
                             >
                                 <span class="brush-name">{isEs ? brush.nombre : brush.nombreEn}</span>
-                                <span class="brush-key">{brush.teclas[0] || ''}</span>
+                                <span class="brush-key">
+                                    {#if brush.source === 'local'}
+                                        Local
+                                    {:else if brush.source === 'community'}
+                                        ★
+                                    {:else}
+                                        {brush.teclas[0] || ''}
+                                    {/if}
+                                </span>
                             </button>
                         {/each}
                     </div>
+                    <button type="button" class="create-brush-btn" on:click={openBrushStudio}>
+                        {isEs ? '+ Crear / Probar pincel (IA)' : '+ Create / Test brush (AI)'}
+                    </button>
                 </div>
             </div>
             <div slot="selectedOption">
@@ -318,6 +336,8 @@
     </div>
 </div>
 
+<BrushStudioDialog bind:showDialog={brushStudioOpen} />
+
 <style lang="scss">
     .bottom-bar{
         display: flex;
@@ -424,6 +444,23 @@
     .brush-key {
         color: #9aa4b2;
         font-size: 0.72rem;
+    }
+
+    .create-brush-btn {
+        background: rgba(0, 255, 102, 0.14);
+        border: 1px dashed rgba(0, 255, 102, 0.55);
+        border-radius: 8px;
+        color: #b9ffcf;
+        cursor: pointer;
+        font-family: monospace;
+        font-size: 0.8rem;
+        margin-top: 8px;
+        padding: 8px 10px;
+        width: 100%;
+    }
+
+    .create-brush-btn:hover {
+        background: rgba(0, 255, 102, 0.24);
     }
 
     .mode-selector {

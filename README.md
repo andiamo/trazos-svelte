@@ -16,6 +16,8 @@ Trazos.club traslada a la web la mecánica de dibujo en vivo de **Andiamo**: mú
 * **Servidor (`server/`):**
   * [`server/index.js`](./server/index.js): servidor **Express + Socket.IO** que sirve la aplicación compilada de SvelteKit (`./build/handler.js`), retransmite eventos de dibujo en vivo (`externalMouseEvent`, `deleteEvent`), gestiona salas públicas/privadas (`/api/boards/active`), procesa GIFs (`/files`, `/api/gifs/giphy`), persiste trazos temporales en MongoDB para reproducir el historial a quienes entran tarde (`previousLines`) y expone el panel `/admin`.
 
+> Para la arquitectura del **Brush Studio**, generador de prompts IA, sandbox seguro y moderación en `/admin`, consultá [`docs/BRUSH_STUDIO_Y_IA.md`](./docs/BRUSH_STUDIO_Y_IA.md).
+
 ---
 
 ## Guía paso a paso para probar Trazos localmente
@@ -60,27 +62,43 @@ npm run build
 
 Elegí una de las dos modalidades según tengas o no MongoDB corriendo:
 
-#### Opción A — Sin MongoDB (la más rápida para probar dibujo y salas en vivo)
+#### Opción A — Sin MongoDB (la más rápida para probar dibujo, salas y pinceles locales)
 
 ```bash
 npm run start:memory-off
 ```
 
-* Funciona todo el dibujo en vivo, creación de salas, presencia en línea, sincronización entre pestañas/navegadores y descarga de GIFs.
-* No guarda historial previo en base de datos ni habilita `/admin`.
+* Funciona todo el dibujo en vivo, los 9 pinceles base, el Estudio de Pinceles locales (`localStorage`), creación de salas, presencia en línea, sincronización entre pestañas y descarga de GIFs.
+* Deshabilita el historial persistente de salas (`previousLines`), el envío de pinceles a la comunidad (`POST /api/brushes/submit`) y el panel `/admin`.
 
-#### Opción B — Con MongoDB (prueba completa con historial de sala y `/admin`)
+#### Opción B — Con MongoDB (prueba completa: historial de salas, pinceles de la comunidad y `/admin`)
 
-1. Asegurate de tener MongoDB corriendo en `mongodb://127.0.0.1:27017` (por ejemplo con Homebrew `brew services start mongodb-community` o con Docker: `docker run -d --name trazos-mongo -p 27017:27017 mongo`).
-2. *(Opcional)* Si querés probar el panel `/admin`, creá un usuario administrador una sola vez:
+1. **Instalá e iniciá MongoDB localmente en `127.0.0.1:27017`:**
+   * **En macOS con Homebrew:**
+     ```bash
+     brew tap mongodb/brew
+     brew install mongodb-community
+     brew services start mongodb-community
+     ```
+     *(Para detenerlo más adelante: `brew services stop mongodb-community`.)*
+   * **O usando Docker (sin instalar MongoDB en el sistema):**
+     ```bash
+     docker run -d --name trazos-mongo -p 27017:27017 mongo:7
+     ```
+     *(Para detenerlo/iniciarlo luego: `docker stop trazos-mongo` / `docker start trazos-mongo`.)*
+2. **Creá un usuario administrador una sola vez** para ingresar a `/admin`:
    ```bash
    npm run admin:user -- admin tu_clave_segura
    ```
-3. Iniciá el servidor con memoria activada:
+3. **Iniciá el servidor con MongoDB habilitado:**
    ```bash
    npm run start:memory-on
    # o simplemente: npm start
    ```
+4. **Probar el flujo completo de pinceles de la comunidad:**
+   * En una sala (`/board/<sala>`), abrí el selector de pinceles y hacé clic en **`+ Crear / Probar pincel (IA)`**.
+   * Generá o pegá un pincel, probalo en la vista previa y presioná **`Enviar a la comunidad`**.
+   * Abrí **`http://localhost:3000/admin`**, iniciá sesión con el usuario creado en el paso 2, revisá el pincel pendiente en **"Pinceles de la comunidad"** (con vista previa en vivo y código) y hacé clic en **`Aprobar y publicar`**. El pincel aparecerá automáticamente en las salas abiertas.
 
 ### Paso 5: Probar en el navegador
 

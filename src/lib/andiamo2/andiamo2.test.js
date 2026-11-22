@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { NumeroInterpolado } from './interpolacion.js';
+import { buildBrushPrompt } from './brushPrompt.js';
+import {
+  DEFAULT_BRUSH_TEMPLATE,
+  compileCustomBrushClass,
+  validateBrushCodeStatic,
+  validateBrushContract
+} from './customBrushes.js';
 import { BUILTIN_BRUSHES, createBrushInstance } from './pinceles/index.js';
 import { Toque, Trazo } from './trazos.js';
 
@@ -152,4 +159,52 @@ test('All 9 built-in brushes satisfy edge-case contract without throwing or NaN'
       }
     }
   }
+});
+
+test('validateBrushCodeStatic blocks DOM/network/prototype escapes and accepts valid class', () => {
+  const okRes = validateBrushCodeStatic(DEFAULT_BRUSH_TEMPLATE);
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.className, 'PincelBurbujas');
+
+  const domBad = validateBrushCodeStatic(
+    'class Bad extends Pincel { pintar() { document.cookie = "x"; } }'
+  );
+  assert.equal(domBad.ok, false);
+
+  const ctorBad = validateBrushCodeStatic(
+    'class Bad extends Pincel { pintar() { "".constructor.constructor("alert(1)")(); } }'
+  );
+  assert.equal(ctorBad.ok, false);
+
+  const missingExtends = validateBrushCodeStatic('function pintar() {}');
+  assert.equal(missingExtends.ok, false);
+});
+
+test('validateBrushContract compiles DEFAULT_BRUSH_TEMPLATE and passes all 5 checks', () => {
+  const res = validateBrushContract(DEFAULT_BRUSH_TEMPLATE, {
+    id: 'local-burbujas',
+    nombre: 'Burbujas',
+    descripcion: 'Prueba'
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.checks.length, 6);
+  assert.ok(res.checks.every((c) => c.ok));
+
+  const compiled = compileCustomBrushClass(DEFAULT_BRUSH_TEMPLATE, {
+    id: 'local-burbujas',
+    nombre: 'Burbujas'
+  });
+  assert.equal(compiled.ok, true);
+  const inst = compiled.proto.nuevoPincel();
+  assert.equal(inst.id, 'local-burbujas');
+});
+
+test('buildBrushPrompt respects selected language (es vs en)', () => {
+  const esPrompt = buildBrushPrompt({ lang: 'es', nombre: 'Tiza', description: 'Trazo granular' });
+  assert.match(esPrompt, /Escribí una clase de pincel/);
+  assert.match(esPrompt, /class PincelTiza extends Pincel/);
+
+  const enPrompt = buildBrushPrompt({ lang: 'en', nombre: 'Chalk', description: 'Grainy stroke' });
+  assert.match(enPrompt, /Write a custom brush class/);
+  assert.match(enPrompt, /class PincelChalk extends Pincel/);
 });

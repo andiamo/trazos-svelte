@@ -11,6 +11,7 @@ import { MongoClient } from 'mongodb'
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { cleanupOldGifFiles, saveGifDataUrl } from './gif-utils.js'
+import { validateBrushCodeStatic } from '../src/lib/andiamo2/customBrushes.js'
 
 const scrypt = promisify(scryptCallback)
 
@@ -19,6 +20,7 @@ const port = Number(process.env.PORT || 3000)
 const mongoUrl = process.env.MONGO_URL || 'mongodb://127.0.0.1:27017'
 const dbName = process.env.MONGO_DB_NAME || 'mongo_trazos'
 const linesCollectionName = process.env.MONGO_LINES_COLLECTION || 'lines'
+const brushesCollectionName = process.env.MONGO_BRUSHES_COLLECTION || 'brushes'
 const memoryTtlSeconds = Math.max(1, parseNumber(process.env.TRAZOS_MEMORY_TTL_SECONDS, 3 * 60 * 60))
 const replayLimit = Math.max(0, parseNumber(process.env.TRAZOS_MEMORY_REPLAY_LIMIT, 0))
 const adminSessionTtlSeconds = Number(process.env.ADMIN_SESSION_TTL_SECONDS || 86400)
@@ -113,6 +115,175 @@ app.get('/api/boards/active', function(req, res) {
         boards: getActiveBoards(),
         updatedAt: new Date().toISOString()
     }))
+})
+
+app.get('/api/brushes', async function(req, res) {
+    if (!memoryReady()) {
+        res.json({ memoryEnabled: false, brushes: [] })
+        return
+    }
+
+    try {
+        const brushes = await db.collection(brushesCollectionName)
+            .find({ status: 'approved' })
+            .project({
+                _id: 0,
+                id: 1,
+                nombre: 1,
+                descripcion: 1,
+                author: 1,
+                code: 1,
+                approvedAt: 1,
+                createdAt: 1
+            })
+            .sort({ approvedAt: -1, createdAt: -1 })
+            .toArray()
+
+        res.json({ memoryEnabled: true, brushes })
+    } catch (error) {
+        console.error('Failed to load community brushes:', error)
+        res.status(500).json({ error: 'brushes_load_failed' })
+    }
+})
+
+app.post('/api/brushes/submit', async function(req, res) {
+    if (!memoryReady()) {
+        res.status(503).json({ error: 'community_brushes_disabled' })
+        return
+    }
+
+    const nombre = String(req.body?.nombre || '').trim().slice(0, 24)
+    const descripcion = String(req.body?.descripcion || '').trim().slice(0, 120)
+    const author = String(req.body?.author || '').trim().slice(0, 40)
+    const code = String(req.body?.code || '')
+
+    if (nombre.length < 2) {
+        res.status(400).json({ error: 'El nombre debe tener al menos 2 caracteres.' })
+        return
+    }
+    if (descripcion.length < 4) {
+        res.status(400).json({ error: 'La descripción debe tener al menos 4 caracteres.' })
+        return
+    }
+
+    const staticCheck = validateBrushCodeStatic(code)
+    if (!staticCheck.ok) {
+        res.status(400).json({ error: staticCheck.error })
+        return
+    }
+
+    const slug = nombre
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'pincel'
+
+    const now = new Date()
+    const doc = {
+        id: `comm-${slug}-${randomBytes(3).toString('hex')}`,
+        nombre,
+        descripcion,
+        author,
+        code,
+        status: 'pending',
+        createdAt: now,
+        reviewedAt: null,
+        reviewedBy: null,
+        approvedAt: null
+    }
+
+    try {
+        await db.collection(brushesCollectionName).insertOne(doc)
+        emitAdminBrushesUpdated()
+        res.status(201).json({
+            ok: true,
+            brush: {
+                id: doc.id,
+                nombre: doc.nombre,
+                descripcion: doc.descripcion,
+                author: doc.author,
+                status: doc.status,
+                createdAt: doc.createdAt
+            }
+        })
+    } catch (error) {
+        console.error('Failed to submit community brush:', error)
+        res.status(500).json({ error: 'brush_submit_failed' })
+    }
+})
+
+app.get('/admin/api/brushes', async function(req, res) {
+    const admin = await getAdminFromRequest(req)
+    if (!admin) {
+        res.status(401).json({ error: 'unauthorized' })
+        return
+    }
+    if (!db) {
+        res.status(503).json({ error: 'mongo_unavailable' })
+        return
+    }
+
+    try {
+        const brushes = await db.collection(brushesCollectionName)
+            .find({})
+            .project({ _id: 0 })
+            .sort({ createdAt: -1 })
+            .toArray()
+        res.json({ brushes })
+    } catch (error) {
+        console.error('Failed to list admin brushes:', error)
+        res.status(500).json({ error: 'admin_brushes_load_failed' })
+    }
+})
+
+app.post('/admin/api/brushes/:id/moderate', async function(req, res) {
+    const admin = await getAdminFromRequest(req)
+    if (!admin) {
+        res.status(401).json({ error: 'unauthorized' })
+        return
+    }
+    if (!db) {
+        res.status(503).json({ error: 'mongo_unavailable' })
+        return
+    }
+
+    const id = String(req.params.id || '').trim()
+    const action = String(req.body?.action || '').trim()
+    if (!id || !['approve', 'reject', 'disable'].includes(action)) {
+        res.status(400).json({ error: 'invalid_moderation_request' })
+        return
+    }
+
+    const now = new Date()
+    const nextStatus = action === 'approve' ? 'approved' : 'rejected'
+
+    try {
+        const result = await db.collection(brushesCollectionName).findOneAndUpdate(
+            { id },
+            {
+                $set: {
+                    status: nextStatus,
+                    reviewedAt: now,
+                    reviewedBy: admin.username,
+                    approvedAt: action === 'approve' ? now : null
+                }
+            },
+            { returnDocument: 'after', projection: { _id: 0 } }
+        )
+
+        if (!result) {
+            res.status(404).json({ error: 'brush_not_found' })
+            return
+        }
+
+        io.emit('brushesUpdated')
+        emitAdminBrushesUpdated()
+        res.json({ ok: true, brush: result })
+    } catch (error) {
+        console.error('Failed to moderate brush:', error)
+        res.status(500).json({ error: 'brush_moderate_failed' })
+    }
 })
 
 app.get('/admin/api/session', async function(req, res) {
@@ -765,6 +936,12 @@ async function emitAdminStateTo(socket) {
     socket.emit('admin:state', await buildAdminState())
 }
 
+function emitAdminBrushesUpdated() {
+    for (const socket of adminSockets) {
+        socket.emit('admin:brushes-updated')
+    }
+}
+
 async function eraseBoard(board) {
     if (!db) throw new Error('mongo_unavailable')
     const pairs = await getAffectedPairs({ board })
@@ -1032,6 +1209,13 @@ async function initDB() {
     await ensureIndex(db.collection(linesCollectionName), { timestamp: 1 }, {
         name: 'timestamp_ttl_idx',
         expireAfterSeconds: memoryTtlSeconds
+    })
+    await ensureIndex(db.collection(brushesCollectionName), { id: 1 }, {
+        unique: true,
+        name: 'brushes_id_idx'
+    })
+    await ensureIndex(db.collection(brushesCollectionName), { status: 1, createdAt: -1 }, {
+        name: 'brushes_status_created_idx'
     })
     console.log('Connected successfully to Mongo')
     console.log('Mongo running on: ' + mongoUrl)

@@ -1,6 +1,8 @@
 <script>
     import { onDestroy, onMount } from 'svelte';
     import { io } from 'socket.io-client';
+    import BrushPreviewCanvas from '$lib/components/canvas/BrushPreviewCanvas.svelte';
+    import { validateBrushContract } from '$lib/andiamo2/customBrushes';
 
     const liveModeParams = [
         { id: 'density', kind: 'range', min: 0.6, max: 1.4, step: 0.05, default: 1, label: 'Density' }
@@ -31,11 +33,31 @@
     let featureDirty = false;
     let featureSaving = false;
 
+    let brushes = [];
+    let brushFilter = 'pending';
+    let selectedBrushId = '';
+    let brushModerating = false;
+
     $: selectedBoard = selectedBoardId
         ? state.boards.find((board) => board.id === selectedBoardId) || null
         : null;
 
     $: syncFeatureDraft(selectedBoard);
+
+    $: pendingBrushCount = brushes.filter((b) => b.status === 'pending').length;
+    $: approvedBrushCount = brushes.filter((b) => b.status === 'approved').length;
+    $: rejectedBrushCount = brushes.filter((b) => b.status === 'rejected').length;
+    $: filteredBrushes = brushes.filter((b) => b.status === brushFilter);
+    $: selectedBrush = selectedBrushId
+        ? brushes.find((b) => b.id === selectedBrushId) || null
+        : null;
+    $: selectedBrushCheck = selectedBrush
+        ? validateBrushContract(selectedBrush.code, {
+            id: selectedBrush.id,
+            nombre: selectedBrush.nombre,
+            descripcion: selectedBrush.descripcion
+        })
+        : null;
 
     onMount(async () => {
         await loadSession();
@@ -52,6 +74,46 @@
         if (session.authenticated) {
             admin = session;
             connectAdminSocket();
+            await loadAdminBrushes();
+        }
+    }
+
+    async function loadAdminBrushes() {
+        try {
+            const response = await fetch('/admin/api/brushes');
+            if (!response.ok) return;
+            const data = await response.json();
+            brushes = Array.isArray(data?.brushes) ? data.brushes : [];
+            if (selectedBrushId && !brushes.some((b) => b.id === selectedBrushId)) {
+                selectedBrushId = '';
+            }
+        } catch {
+            // ignore transient errors
+        }
+    }
+
+    async function moderateBrush(brush, action) {
+        if (!brush || brushModerating) return;
+        brushModerating = true;
+        actionMessage = 'Actualizando estado del pincel...';
+        try {
+            const response = await fetch(`/admin/api/brushes/${encodeURIComponent(brush.id)}/moderate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action })
+            });
+            const result = await response.json().catch(() => null);
+            if (!response.ok) {
+                actionMessage = result?.error || 'No se pudo moderar el pincel';
+                return;
+            }
+            await loadAdminBrushes();
+            actionMessage =
+                action === 'approve'
+                    ? `Pincel "${brush.nombre}" aprobado y disponible para todas las salas.`
+                    : `Pincel "${brush.nombre}" marcado como rechazado/desactivado.`;
+        } finally {
+            brushModerating = false;
         }
     }
 
@@ -71,6 +133,7 @@
         admin = result;
         password = '';
         connectAdminSocket();
+        await loadAdminBrushes();
     }
 
     async function logout() {
@@ -87,6 +150,9 @@
             if (selectedBoardId && !nextState.boards.some((board) => board.id === selectedBoardId)) {
                 selectedBoardId = '';
             }
+        });
+        socket.on('admin:brushes-updated', () => {
+            loadAdminBrushes();
         });
         socket.on('admin:error', () => {
             error = 'La sesión de administración no es válida';
@@ -439,6 +505,138 @@
                             {/each}
                         </div>
                     </section>
+                </div>
+            {/if}
+        </section>
+
+        <section class="workbench brushes-workbench">
+            <div class="brushes-header">
+                <h2 class="section-title">Pinceles de la comunidad</h2>
+                <div class="brush-filter-tabs">
+                    <button
+                        type="button"
+                        class={brushFilter === 'pending' ? '' : 'ghost'}
+                        on:click={() => (brushFilter = 'pending')}
+                    >
+                        Pendientes ({formatNumber(pendingBrushCount)})
+                    </button>
+                    <button
+                        type="button"
+                        class={brushFilter === 'approved' ? '' : 'ghost'}
+                        on:click={() => (brushFilter = 'approved')}
+                    >
+                        Aprobados ({formatNumber(approvedBrushCount)})
+                    </button>
+                    <button
+                        type="button"
+                        class={brushFilter === 'rejected' ? '' : 'ghost'}
+                        on:click={() => (brushFilter = 'rejected')}
+                    >
+                        Rechazados ({formatNumber(rejectedBrushCount)})
+                    </button>
+                </div>
+            </div>
+
+            <div class="panel board-panel">
+                <div class="table brush-table">
+                    <div class="row head">
+                        <span>Nombre</span>
+                        <span>Autor</span>
+                        <span>Descripción</span>
+                        <span>Enviado</span>
+                        <span>Estado</span>
+                    </div>
+                    {#each filteredBrushes as brush}
+                        <button
+                            type="button"
+                            class:selected={selectedBrush?.id === brush.id}
+                            class="row board-row"
+                            on:click={() => (selectedBrushId = selectedBrushId === brush.id ? '' : brush.id)}
+                        >
+                            <span>{brush.nombre}</span>
+                            <span>{brush.author || 'Anónimo'}</span>
+                            <span>{brush.descripcion}</span>
+                            <span>{formatDate(brush.createdAt)}</span>
+                            <span>{brush.status}</span>
+                        </button>
+                    {:else}
+                        <p class="empty">No hay pinceles en esta categoría.</p>
+                    {/each}
+                </div>
+            </div>
+
+            {#if selectedBrush}
+                <div class="panel detail brush-detail">
+                    <button
+                        type="button"
+                        class="ghost icon-close"
+                        aria-label="Cerrar detalle de pincel"
+                        on:click={() => (selectedBrushId = '')}
+                    >
+                        ×
+                    </button>
+
+                    <div class="brush-review-grid">
+                        <div class="brush-review-meta">
+                            <p class="detail-label">Revisión de pincel</p>
+                            <h2>{selectedBrush.nombre}</h2>
+                            <p class="muted">{selectedBrush.descripcion}</p>
+                            <div class="detail-meta">
+                                <div>
+                                    <span>Autor</span>
+                                    <strong>{selectedBrush.author || 'Anónimo'}</strong>
+                                </div>
+                                <div>
+                                    <span>Estado</span>
+                                    <strong>{selectedBrush.status}</strong>
+                                </div>
+                            </div>
+
+                            {#if selectedBrushCheck}
+                                <p class={selectedBrushCheck.ok ? 'notice' : 'error'}>
+                                    {selectedBrushCheck.ok
+                                        ? '✓ Pasó las 5 pruebas de contrato sin errores'
+                                        : `✗ Falló validación: ${selectedBrushCheck.error}`}
+                                </p>
+                            {/if}
+
+                            <div class="panel-actions">
+                                {#if selectedBrush.status !== 'approved'}
+                                    <button
+                                        type="button"
+                                        disabled={brushModerating}
+                                        on:click={() => moderateBrush(selectedBrush, 'approve')}
+                                    >
+                                        Aprobar y publicar
+                                    </button>
+                                {/if}
+                                {#if selectedBrush.status !== 'rejected'}
+                                    <button
+                                        type="button"
+                                        class="danger"
+                                        disabled={brushModerating}
+                                        on:click={() => moderateBrush(selectedBrush, selectedBrush.status === 'approved' ? 'disable' : 'reject')}
+                                    >
+                                        {selectedBrush.status === 'approved' ? 'Desactivar' : 'Rechazar'}
+                                    </button>
+                                {/if}
+                            </div>
+
+                            <pre class="brush-code-view">{selectedBrush.code}</pre>
+                        </div>
+
+                        <div class="brush-review-preview">
+                            <p class="detail-label">Vista previa en sandbox</p>
+                            <BrushPreviewCanvas
+                                code={selectedBrush.code}
+                                escala={1.2}
+                                color={[0, 255, 110]}
+                                width={340}
+                                height={210}
+                                interactive={true}
+                            />
+                        </div>
+                    </div>
                 </div>
             {/if}
         </section>
@@ -1035,6 +1233,69 @@
         .feature-panel button,
         .login-panel button {
             width: 100%;
+        }
+    }
+
+    .brushes-workbench {
+        margin-top: var(--space-2xl);
+    }
+
+    .brushes-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: var(--space-sm);
+    }
+
+    .brush-filter-tabs {
+        display: flex;
+        gap: var(--space-xs);
+        flex-wrap: wrap;
+    }
+
+    .brush-table .row {
+        grid-template-columns: minmax(120px, 0.9fr) minmax(100px, 0.7fr) minmax(180px, 1.8fr) minmax(130px, 1fr) 90px;
+    }
+
+    .brush-review-grid {
+        display: grid;
+        grid-template-columns: minmax(280px, 1fr) 350px;
+        gap: var(--space-lg);
+        align-items: start;
+        padding-right: 34px;
+    }
+
+    .brush-review-meta {
+        display: grid;
+        gap: var(--space-sm);
+        min-width: 0;
+    }
+
+    .brush-review-preview {
+        display: grid;
+        gap: var(--space-xs);
+    }
+
+    .brush-code-view {
+        background: var(--md-surface);
+        border: 1px solid var(--md-outline-variant);
+        border-radius: 6px;
+        color: #dce4ee;
+        font-size: 12px;
+        line-height: 1.4;
+        margin: 0;
+        max-height: 260px;
+        overflow: auto;
+        padding: var(--space-sm);
+        white-space: pre-wrap;
+        word-break: break-word;
+    }
+
+    @media (max-width: 860px) {
+        .brush-review-grid {
+            grid-template-columns: 1fr;
+            padding-right: 0;
         }
     }
 </style>
