@@ -65,8 +65,13 @@
         cursor: pointer;
     }
     :global(.floating-opt-wrapper){
-        width: 70px;
+        width: auto;
         position: relative;
+    }
+    @media (min-width: 768px) {
+        :global(.floating-opt-wrapper){
+            width: 70px;
+        }
     }
     .floating-opt img{
         width: 100%;
