@@ -1,81 +1,137 @@
-# create-svelte
+# Trazos.club (`trazos-svelte`)
 
-Everything you need to build a Svelte project, powered by [`create-svelte`](https://github.com/sveltejs/kit/tree/master/packages/create-svelte).
+Plataforma web de **dibujo colectivo animado en tiempo real** desarrollada con **SvelteKit**, **p5.js** (`p5-svelte`), **Socket.IO**, **Express** y **MongoDB**.
 
-## Creating a project
+Trazos.club traslada a la web la mecánica de dibujo en vivo de **Andiamo**: múltiples personas pueden conectarse a una misma sala desde distintos lugares para dibujar simultáneamente con trazos animados que se repiten en bucle (*loop*), organizados en capas, con presencia de usuarios en línea y exportación de animaciones en GIF.
 
-If you're seeing this, you've probably already done this step. Congrats!
+---
 
-```bash
-# create a new project in the current directory
-npm create svelte@latest
+## Arquitectura general del proyecto
 
-# create a new project in my-app
-npm create svelte@latest my-app
-```
+* **Frontend (`src/`):**
+  * **SvelteKit (`@sveltejs/adapter-node`)** con rutas para inicio (`/`), selector de salas (`/board`), lienzo colaborativo (`/board/[room]`), información del proyecto (`/info`), servicios (`/services`), socios (`/socios`), contacto (`/contact`) y panel de administración (`/admin`).
+  * **Motor de dibujo (`src/lib/andiamo/`):** implementación en JavaScript/p5.js del motor original de Andiamo (`StrokeGesture`, `Ribbon`, `BSpline`, `parameters.js`).
+  * **Componentes del lienzo (`src/lib/components/canvas/`):** [`TrazosCanvas.svelte`](./src/lib/components/canvas/TrazosCanvas.svelte) (bucle p5.js y sincronización de trazos locales/remotos), [`DrawingOptions.svelte`](./src/lib/components/canvas/DrawingOptions.svelte) (barra flotante de capas, borrado, bucle, velocidad, grosor y color) y [`FloatingOption.svelte`](./src/lib/components/canvas/FloatingOption.svelte).
+  * **Estado y red (`src/lib/stores/`):** `boardStore.js` (capas y parámetros), `socketStore.js` (conexión Socket.IO y presencia) y `gifStore.js` / `src/lib/utils/gif.js` (captura del lienzo a GIF).
+* **Servidor (`server/`):**
+  * [`server/index.js`](./server/index.js): servidor **Express + Socket.IO** que sirve la aplicación compilada de SvelteKit (`./build/handler.js`), retransmite eventos de dibujo en vivo (`externalMouseEvent`, `deleteEvent`), gestiona salas públicas/privadas (`/api/boards/active`), procesa GIFs (`/files`, `/api/gifs/giphy`), persiste trazos temporales en MongoDB para reproducir el historial a quienes entran tarde (`previousLines`) y expone el panel `/admin`.
 
-## Developing
+---
 
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
+## Guía paso a paso para probar Trazos localmente
 
-```bash
-npm run dev
+### Requisitos previos
 
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
-```
+* **Node.js 18+ / 20+** y **npm** (verificado con Node `v20.12.0` y npm `10.5.0`).
+* **MongoDB** *(opcional)*: solo es necesario si querés probar la memoria persistente de las salas (`previousLines`) y el panel `/admin`. Podés probar el dibujo colaborativo en vivo **sin instalar MongoDB** usando el modo `start:memory-off`.
 
-## Environment Variables
+### Paso 1: Instalar dependencias
 
-Copy `.env.example` to `.env`.
-
-Contact form:
-
-- `BREVO_API_KEY`
-- `CONTACT_TO_EMAIL`
-- `CONTACT_FROM_EMAIL`
-- `CONTACT_SENDER_NAME` (optional)
-- `PUBLIC_TURNSTILE_SITE_KEY` (optional, enables widget in frontend)
-- `TURNSTILE_SECRET_KEY` (optional, enables backend verification)
-
-Board memory (server):
-
-- `TRAZOS_MEMORY_ENABLED` (`true`/`false`, default `true`)
-- `MONGO_URL` (default `mongodb://127.0.0.1:27017`)
-- `MONGO_DB_NAME` (default `mongo_trazos`)
-- `MONGO_LINES_COLLECTION` (default `lines`)
-- `TRAZOS_MEMORY_TTL_SECONDS` (default `10800`, 3 hours)
-- `TRAZOS_MEMORY_REPLAY_LIMIT` (default `0` = no limit)
-
-GIF export / GIPHY upload:
-
-- `GIPHY_API_KEY` (required for upload to GIPHY)
-- `GIPHY_USERNAME` (default `trazosclub`)
-- `GIPHY_TAGS` (default `trazos,trazosclub,processing,collaborative,drawing,draw`)
-- `GIF_TEMP_DIR` (default `static/user-img`)
-- `GIF_MAX_BYTES` (default `12582912`, 12 MB)
-- `GIF_TEMP_TTL_SECONDS` (default `1800`, 30 minutes)
-- `GIF_CLEANUP_INTERVAL_SECONDS` (default `300`, 5 minutes)
-
-Examples:
+Desde la carpeta `trazos-svelte`:
 
 ```bash
-# dedicated memory on/off server runs
-npm run start:memory-on
-npm run start:memory-off
-
-# use a custom mongo endpoint
-MONGO_URL=mongodb://mongo:27017 MONGO_DB_NAME=trazos npm start
+cd trazos-svelte
+npm install
 ```
 
-## Building
+> Al finalizar `npm install`, el script `prepare` compila automáticamente los temas de Svelte Material UI (`static/smui.css` y `static/smui-dark.css`).
 
-To create a production version of your app:
+### Paso 2: Configurar variables de entorno (opcional para pruebas básicas)
+
+Podés copiar el archivo de ejemplo si querés personalizar puertos, MongoDB o GIPHY:
+
+```bash
+cp .env.example .env
+```
+
+Si no creás `.env`, el servidor funciona igualmente con sus valores por defecto en el puerto **`3000`**.
+
+### Paso 3: Compilar la aplicación
+
+> **Importante sobre `npm run dev` vs `npm run build` + `npm start`:**
+> El comando `npm run dev` (`vite dev`) solo levanta el servidor de desarrollo frontend y usa un *stub* mínimo de Socket.IO en [`vite.config.js`](./vite.config.js) que **no** sincroniza trazos ni salas.
+> Para probar el lienzo colaborativo real, las salas, el envío de eventos y la exportación de GIFs, compilá el proyecto y ejecutá el servidor Node de [`server/index.js`](./server/index.js):
 
 ```bash
 npm run build
 ```
 
-You can preview the production build with `npm run preview`.
+### Paso 4: Iniciar el servidor local
 
-> To deploy your app, you may need to install an [adapter](https://kit.svelte.dev/docs/adapters) for your target environment.
+Elegí una de las dos modalidades según tengas o no MongoDB corriendo:
+
+#### Opción A — Sin MongoDB (la más rápida para probar dibujo y salas en vivo)
+
+```bash
+npm run start:memory-off
+```
+
+* Funciona todo el dibujo en vivo, creación de salas, presencia en línea, sincronización entre pestañas/navegadores y descarga de GIFs.
+* No guarda historial previo en base de datos ni habilita `/admin`.
+
+#### Opción B — Con MongoDB (prueba completa con historial de sala y `/admin`)
+
+1. Asegurate de tener MongoDB corriendo en `mongodb://127.0.0.1:27017` (por ejemplo con Homebrew `brew services start mongodb-community` o con Docker: `docker run -d --name trazos-mongo -p 27017:27017 mongo`).
+2. *(Opcional)* Si querés probar el panel `/admin`, creá un usuario administrador una sola vez:
+   ```bash
+   npm run admin:user -- admin tu_clave_segura
+   ```
+3. Iniciá el servidor con memoria activada:
+   ```bash
+   npm run start:memory-on
+   # o simplemente: npm start
+   ```
+
+### Paso 5: Probar en el navegador
+
+1. Abrí **`http://localhost:3000`** en tu navegador.
+2. Hacé clic en **"Comenzar a dibujar"** o **"Ver salas"** (`/board`) para crear una sala nueva (por ejemplo `/board/abc123`).
+3. **Probar dibujo colaborativo:** copiá la URL de la sala y abrila en **otra pestaña o ventana de incógnito**. Al dibujar en una pestaña deberías ver los trazos animados aparecer en tiempo real en la otra, junto al contador de usuarios conectados (`en línea`).
+4. **Probar herramientas del lienzo:** probá cambiar de capa (`Capa 1–4`), activar/desactivar el bucle (*loop*), variar velocidad/tamaño/color, borrar capa y generar un GIF desde el ícono de GIF en la barra superior.
+5. **Depuración opcional de sockets:** si querés ver los eventos Socket.IO en la consola del navegador, agregá `?debugTrazosSocket=1` a la URL de la sala (o activá `DEBUG_TRAZOS_SOCKET=true` en el servidor).
+
+---
+
+## Scripts útiles (`package.json`)
+
+| Comando | Descripción |
+| :--- | :--- |
+| `npm install` | Instala dependencias y compila temas SMUI (`prepare`). |
+| `npm run build` | Compila la app SvelteKit en `./build` para que la sirva `server/index.js`. |
+| `npm run start:memory-off` | Inicia el servidor completo en `http://localhost:3000` sin requerir MongoDB. |
+| `npm run start:memory-on` | Inicia el servidor completo con memoria de trazos en MongoDB activada. |
+| `npm start` | Ejecuta `node ./server` usando la configuración de `.env` (memoria activada por defecto). |
+| `npm run dev` | Solo desarrollo visual de UI/CSS con Vite (sin backend Socket.IO de salas). |
+| `npm run admin:user -- <usuario> <clave>` | Crea o actualiza un usuario administrador en MongoDB para `/admin`. |
+| `npm test` | Ejecuta las pruebas unitarias con `node --test`. |
+| `npm run lint` | Ejecuta ESLint sobre el proyecto. |
+
+---
+
+## Variables de entorno
+
+Podés definirlas en `.env` (tomando `.env.example` como plantilla):
+
+* **Servidor y memoria de salas (MongoDB):**
+  * `PORT` (por defecto `3000`)
+  * `TRAZOS_MEMORY_ENABLED` (`true`/`false`, por defecto `true`)
+  * `MONGO_URL` (por defecto `mongodb://127.0.0.1:27017`)
+  * `MONGO_DB_NAME` (por defecto `mongo_trazos`)
+  * `MONGO_LINES_COLLECTION` (por defecto `lines`)
+  * `TRAZOS_MEMORY_TTL_SECONDS` (por defecto `10800`, 3 horas)
+  * `TRAZOS_MEMORY_REPLAY_LIMIT` (por defecto `0` = sin límite)
+  * `ADMIN_SESSION_TTL_SECONDS` (por defecto `86400`, 24 horas)
+  * `DEBUG_TRAZOS_SOCKET` (`true`/`false`, logs de eventos de socket en servidor)
+* **Exportación de GIFs / GIPHY:**
+  * `GIPHY_API_KEY` (requerida solo si se sube a GIPHY; descargar GIF local funciona sin esta clave)
+  * `GIPHY_USERNAME` (por defecto `trazosclub`)
+  * `GIPHY_TAGS` (por defecto `trazos,trazosclub,processing,collaborative,drawing,draw`)
+  * `GIF_TEMP_DIR` (por defecto `static/user-img`)
+  * `GIF_MAX_BYTES` (por defecto `12582912`, 12 MB)
+  * `GIF_TEMP_TTL_SECONDS` (por defecto `1800`, 30 minutos)
+  * `GIF_CLEANUP_INTERVAL_SECONDS` (por defecto `300`, 5 minutos)
+* **Formulario de contacto y analítica (opcionales):**
+  * `BREVO_API_KEY`, `CONTACT_TO_EMAIL`, `CONTACT_FROM_EMAIL`, `CONTACT_SENDER_NAME`
+  * `PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`
+  * `PUBLIC_GA_MEASUREMENT_ID`
+
