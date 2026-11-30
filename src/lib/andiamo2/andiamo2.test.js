@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { NumeroInterpolado } from './interpolacion.js';
+import { centerPan, clampPan, getPanBounds, normalizeVirtualCanvas, screenToCanvas } from './pan.js';
 import { BUILTIN_BRUSHES, createBrushInstance } from './pinceles/index.js';
 import { Toque, Trazo } from './trazos.js';
 
@@ -152,4 +153,49 @@ test('All 9 built-in brushes satisfy edge-case contract without throwing or NaN'
       }
     }
   }
+});
+
+test('Virtual canvas pan helpers clamp and convert coordinates for smaller and larger viewports', () => {
+  assert.deepEqual(normalizeVirtualCanvas({ width: 3600, height: 2400 }), { width: 3600, height: 2400 });
+  assert.deepEqual(normalizeVirtualCanvas({ width: 100, height: 99999 }), { width: 320, height: 16000 });
+
+  // Viewport smaller than virtual canvas (normal pan range)
+  assert.deepEqual(getPanBounds(1200, 800, 3600, 2400), {
+    minX: 0,
+    maxX: 2400,
+    minY: 0,
+    maxY: 1600
+  });
+  assert.deepEqual(centerPan(1200, 800, 3600, 2400), { panX: 1200, panY: 800 });
+  assert.deepEqual(clampPan(-200, 5000, 1200, 800, 3600, 2400), { panX: 0, panY: 1600 });
+  assert.deepEqual(screenToCanvas(150, 220, 1200, 800), { x: 1350, y: 1020 });
+
+  // Viewport larger than virtual canvas (centers virtual canvas inside display)
+  assert.deepEqual(getPanBounds(1920, 1080, 1200, 800), {
+    minX: -360,
+    maxX: -360,
+    minY: -140,
+    maxY: -140
+  });
+  assert.deepEqual(centerPan(1920, 1080, 1200, 800), { panX: -360, panY: -140 });
+  assert.deepEqual(screenToCanvas(360, 140, -360, -140), { x: 0, y: 0 });
+});
+
+test('PincelYellowTail wraps around virtual canvas dimensions when provided on p5', () => {
+  const p5 = createMockP5(1000);
+  p5._virtualWidth = 3600;
+  p5._virtualHeight = 2400;
+  const brush = createBrushInstance('yellowtail');
+  const tinta = p5.color(255, 255, 255, 255);
+
+  brush.pintar(p5, [
+    new Toque(2000, 1400, 0, 0, true, false),
+    new Toque(2050, 1430, 10, 20, false, false),
+    new Toque(2110, 1460, 12, 40, false, true)
+  ], tinta, 1);
+
+  assert.equal(brush.w, 3600);
+  assert.equal(brush.h, 2400);
+  assert.ok(brush.nPolys > 0);
+  assert.ok(brush.polygons[0].xpoints[0] > 1800);
 });

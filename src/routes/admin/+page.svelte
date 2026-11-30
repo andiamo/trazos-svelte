@@ -15,6 +15,11 @@
     let actionMessage = '';
     let socket = null;
     let state = {
+        globalCanvas: {
+            width: 3600,
+            height: 2400
+        },
+        preconfiguredBoards: [],
         totals: {
             onlineBoards: 0,
             onlineUsers: 0,
@@ -28,14 +33,34 @@
     let featureBoardId = '';
     let autoEraseEnabled = false;
     let autoEraseMaxTrazos = 500;
+    let boardCanvasWidth = 3600;
+    let boardCanvasHeight = 2400;
     let featureDirty = false;
     let featureSaving = false;
+
+    let globalCanvasWidth = 3600;
+    let globalCanvasHeight = 2400;
+    let globalCanvasDirty = false;
+    let globalCanvasSaving = false;
+
+    let preconfigRoomId = '';
+    let preconfigWidth = 3600;
+    let preconfigHeight = 2400;
+    let preconfigSaving = false;
+
+    const canvasPresets = [
+        { label: '1200×800', width: 1200, height: 800 },
+        { label: '2400×1600', width: 2400, height: 1600 },
+        { label: '3600×2400', width: 3600, height: 2400 },
+        { label: '4800×3200', width: 4800, height: 3200 }
+    ];
 
     $: selectedBoard = selectedBoardId
         ? state.boards.find((board) => board.id === selectedBoardId) || null
         : null;
 
     $: syncFeatureDraft(selectedBoard);
+    $: syncGlobalCanvasDraft(state.globalCanvas);
 
     onMount(async () => {
         await loadSession();
@@ -156,28 +181,51 @@
         return board?.features?.autoEraseOldTrazos || { enabled: false, maxTrazos: 500 };
     }
 
+    function boardVirtualCanvasFeature(board) {
+        return board?.features?.virtualCanvas || state.globalCanvas || { width: 3600, height: 2400 };
+    }
+
+    function syncGlobalCanvasDraft(globalCanvas) {
+        if (!globalCanvas || globalCanvasDirty || globalCanvasSaving) return;
+        const w = Number(globalCanvas.width || 3600);
+        const h = Number(globalCanvas.height || 2400);
+        if (globalCanvasWidth !== w || globalCanvasHeight !== h) {
+            globalCanvasWidth = w;
+            globalCanvasHeight = h;
+        }
+    }
+
     function syncFeatureDraft(board) {
         if (!board) {
             featureBoardId = '';
             autoEraseEnabled = false;
             autoEraseMaxTrazos = 500;
+            boardCanvasWidth = Number(state.globalCanvas?.width || 3600);
+            boardCanvasHeight = Number(state.globalCanvas?.height || 2400);
             featureDirty = false;
             featureSaving = false;
             return;
         }
 
         const feature = boardAutoEraseFeature(board);
+        const canvasFeature = boardVirtualCanvasFeature(board);
         const incomingMax = Number(feature.maxTrazos || 500);
+        const incomingW = Number(canvasFeature.width || 3600);
+        const incomingH = Number(canvasFeature.height || 2400);
         const shouldSync = board.id !== featureBoardId
             || (!featureDirty && !featureSaving && (
                 autoEraseEnabled !== Boolean(feature.enabled)
                 || autoEraseMaxTrazos !== incomingMax
+                || boardCanvasWidth !== incomingW
+                || boardCanvasHeight !== incomingH
             ));
 
         if (!shouldSync) return;
         featureBoardId = board.id;
         autoEraseEnabled = Boolean(feature.enabled);
         autoEraseMaxTrazos = incomingMax;
+        boardCanvasWidth = incomingW;
+        boardCanvasHeight = incomingH;
         featureDirty = false;
         featureSaving = false;
     }
@@ -192,6 +240,94 @@
         featureDirty = true;
     }
 
+    function updateBoardCanvasWidth(value) {
+        boardCanvasWidth = value;
+        featureDirty = true;
+    }
+
+    function updateBoardCanvasHeight(value) {
+        boardCanvasHeight = value;
+        featureDirty = true;
+    }
+
+    function applyBoardCanvasPreset(width, height) {
+        boardCanvasWidth = width;
+        boardCanvasHeight = height;
+        featureDirty = true;
+    }
+
+    function validateCanvasDimensions(widthValue, heightValue) {
+        const width = Number(widthValue);
+        const height = Number(heightValue);
+        if (
+            !Number.isInteger(width) ||
+            !Number.isInteger(height) ||
+            width < 320 ||
+            width > 16000 ||
+            height < 320 ||
+            height > 16000
+        ) {
+            return null;
+        }
+        return { width, height };
+    }
+
+    function saveGlobalCanvas() {
+        if (!socket || globalCanvasSaving) return;
+        const normalized = validateCanvasDimensions(globalCanvasWidth, globalCanvasHeight);
+        if (!normalized) {
+            actionMessage = 'El tamaño del lienzo debe estar entre 320 y 16000 px';
+            return;
+        }
+
+        globalCanvasSaving = true;
+        actionMessage = 'Guardando tamaño de lienzo por defecto...';
+        socket.emit('admin:update-global-canvas', { virtualCanvas: normalized }, (result) => {
+            globalCanvasSaving = false;
+            if (result?.ok) {
+                globalCanvasDirty = false;
+                actionMessage = `Tamaño por defecto guardado: ${normalized.width}×${normalized.height} px.`;
+                return;
+            }
+            actionMessage = 'No se pudo guardar el tamaño por defecto';
+        });
+    }
+
+    function saveRoomCanvas() {
+        if (!socket || preconfigSaving) return;
+        const board = preconfigRoomId.trim();
+        if (!board) {
+            actionMessage = 'Ingresá el código de sala para preconfigurar';
+            return;
+        }
+        const normalized = validateCanvasDimensions(preconfigWidth, preconfigHeight);
+        if (!normalized) {
+            actionMessage = 'El tamaño del lienzo debe estar entre 320 y 16000 px';
+            return;
+        }
+
+        preconfigSaving = true;
+        actionMessage = `Guardando lienzo para ${board}...`;
+        socket.emit('admin:set-room-canvas', { board, virtualCanvas: normalized }, (result) => {
+            preconfigSaving = false;
+            if (result?.ok) {
+                preconfigRoomId = '';
+                actionMessage = `Sala ${board} configurada en ${normalized.width}×${normalized.height} px.`;
+                return;
+            }
+            actionMessage = 'No se pudo preconfigurar la sala';
+        });
+    }
+
+    function deleteRoomCanvas(boardId) {
+        if (!socket || !boardId) return;
+        socket.emit('admin:delete-room-canvas', { board: boardId }, (result) => {
+            actionMessage = result?.ok
+                ? `Se quitó la configuración personalizada de ${boardId}.`
+                : 'No se pudo quitar la configuración de la sala';
+        });
+    }
+
     function saveBoardFeatures(board) {
         if (!socket || !board || featureSaving) return;
 
@@ -204,6 +340,12 @@
             maxTrazos = 500;
         }
 
+        const virtualCanvas = validateCanvasDimensions(boardCanvasWidth, boardCanvasHeight);
+        if (!virtualCanvas) {
+            actionMessage = 'El tamaño del lienzo debe estar entre 320 y 16000 px';
+            return;
+        }
+
         featureSaving = true;
         actionMessage = 'Guardando funciones del tablero...';
         socket.emit('admin:update-board-features', {
@@ -212,7 +354,8 @@
                 autoEraseOldTrazos: {
                     enabled: autoEraseEnabled,
                     maxTrazos
-                }
+                },
+                virtualCanvas
             }
         }, (result) => {
             featureSaving = false;
@@ -281,11 +424,113 @@
         </section>
 
         <section class="workbench">
+            <h2 class="section-title">Lienzo virtual</h2>
+            <div class="panel canvas-config-grid">
+                <div class="sub-panel">
+                    <p class="detail-label">Global</p>
+                    <h4>Tamaño por defecto para salas nuevas</h4>
+                    <div class="canvas-inputs">
+                        <label class="feature-field">
+                            Ancho (px)
+                            <input
+                                type="number"
+                                min="320"
+                                max="16000"
+                                step="10"
+                                bind:value={globalCanvasWidth}
+                                on:input={() => globalCanvasDirty = true}
+                            />
+                        </label>
+                        <label class="feature-field">
+                            Alto (px)
+                            <input
+                                type="number"
+                                min="320"
+                                max="16000"
+                                step="10"
+                                bind:value={globalCanvasHeight}
+                                on:input={() => globalCanvasDirty = true}
+                            />
+                        </label>
+                    </div>
+                    <div class="preset-row">
+                        {#each canvasPresets as preset}
+                            <button
+                                type="button"
+                                class="ghost small"
+                                on:click={() => {
+                                    globalCanvasWidth = preset.width;
+                                    globalCanvasHeight = preset.height;
+                                    globalCanvasDirty = true;
+                                }}
+                            >
+                                {preset.label}
+                            </button>
+                        {/each}
+                    </div>
+                    <div class="panel-actions">
+                        <button
+                            type="button"
+                            disabled={!globalCanvasDirty || globalCanvasSaving}
+                            on:click={saveGlobalCanvas}
+                        >
+                            {globalCanvasSaving ? 'Guardando...' : 'Guardar por defecto'}
+                        </button>
+                    </div>
+                </div>
+
+                <div class="sub-panel">
+                    <p class="detail-label">Salas</p>
+                    <h4>Preconfigurar sala por código</h4>
+                    <div class="canvas-inputs room-inputs">
+                        <label class="feature-field room-field">
+                            Código de sala
+                            <input
+                                type="text"
+                                placeholder="ej: taller-mayo"
+                                maxlength="64"
+                                bind:value={preconfigRoomId}
+                            />
+                        </label>
+                        <label class="feature-field">
+                            Ancho (px)
+                            <input type="number" min="320" max="16000" step="10" bind:value={preconfigWidth} />
+                        </label>
+                        <label class="feature-field">
+                            Alto (px)
+                            <input type="number" min="320" max="16000" step="10" bind:value={preconfigHeight} />
+                        </label>
+                    </div>
+                    <div class="panel-actions">
+                        <button type="button" disabled={preconfigSaving} on:click={saveRoomCanvas}>
+                            {preconfigSaving ? 'Guardando...' : 'Guardar sala'}
+                        </button>
+                    </div>
+                    {#if state.preconfiguredBoards?.length}
+                        <div class="preconfig-list">
+                            {#each state.preconfiguredBoards as item}
+                                <span class="layer-chip">
+                                    <b>{item.id}</b>
+                                    {item.virtualCanvas.width}×{item.virtualCanvas.height}
+                                    <button
+                                        type="button"
+                                        class="chip-remove"
+                                        aria-label={`Quitar configuración de ${item.id}`}
+                                        on:click={() => deleteRoomCanvas(item.id)}
+                                    >×</button>
+                                </span>
+                            {/each}
+                        </div>
+                    {/if}
+                </div>
+            </div>
+
             <h2 class="section-title">Tableros online ({formatNumber(state.boards.length)})</h2>
             <div class="panel board-panel">
                 <div class="table boards">
                     <div class="row head">
                         <span>Tablero</span>
+                        <span>Lienzo</span>
                         <span>Usuarios</span>
                         <span>Dibujando</span>
                         <span>Trazos</span>
@@ -302,6 +547,7 @@
                             aria-expanded={selectedBoard?.id === board.id}
                         >
                             <span>{board.id}</span>
+                            <span>{board.features?.virtualCanvas?.width || 3600}×{board.features?.virtualCanvas?.height || 2400}</span>
                             <span>{formatNumber(board.onlineUsers)}</span>
                             <span>{formatNumber(board.activeStrokes)}</span>
                             <span>{formatNumber(board.completedStrokes)}</span>
@@ -388,6 +634,44 @@
                                         on:input={(event) => updateAutoEraseMax(event.currentTarget.valueAsNumber)}
                                     />
                                 </label>
+                                <div class="panel-divider"></div>
+                                <p class="detail-label">Lienzo virtual</p>
+                                <h4>Tamaño del lienzo compartido (px)</h4>
+                                <div class="canvas-inputs">
+                                    <label class="feature-field">
+                                        Ancho
+                                        <input
+                                            type="number"
+                                            min="320"
+                                            max="16000"
+                                            step="10"
+                                            value={boardCanvasWidth}
+                                            on:input={(event) => updateBoardCanvasWidth(event.currentTarget.valueAsNumber)}
+                                        />
+                                    </label>
+                                    <label class="feature-field">
+                                        Alto
+                                        <input
+                                            type="number"
+                                            min="320"
+                                            max="16000"
+                                            step="10"
+                                            value={boardCanvasHeight}
+                                            on:input={(event) => updateBoardCanvasHeight(event.currentTarget.valueAsNumber)}
+                                        />
+                                    </label>
+                                </div>
+                                <div class="preset-row">
+                                    {#each canvasPresets as preset}
+                                        <button
+                                            type="button"
+                                            class="ghost small"
+                                            on:click={() => applyBoardCanvasPreset(preset.width, preset.height)}
+                                        >
+                                            {preset.label}
+                                        </button>
+                                    {/each}
+                                </div>
                                 <div class="panel-actions">
                                     <button
                                         type="button"
@@ -936,7 +1220,60 @@
     }
 
     .boards .row {
-        grid-template-columns: minmax(calc(var(--p-density, 1) * 128px), 1fr) var(--col-sm) var(--col-lg) var(--col-md) var(--col-md) minmax(calc(var(--p-density, 1) * 132px), 1fr) minmax(calc(var(--p-density, 1) * 132px), 1fr);
+        grid-template-columns: minmax(calc(var(--p-density, 1) * 118px), 1fr) minmax(98px, .7fr) var(--col-sm) var(--col-lg) var(--col-md) var(--col-md) minmax(calc(var(--p-density, 1) * 132px), 1fr) minmax(calc(var(--p-density, 1) * 132px), 1fr);
+    }
+
+    .canvas-config-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+        gap: var(--space-sm);
+    }
+
+    .canvas-inputs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-sm);
+    }
+
+    .feature-field.room-field input {
+        width: max(calc(var(--p-density, 1) * 165px), 140px);
+    }
+
+    .preset-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2xs);
+    }
+
+    button.small {
+        min-height: 26px;
+        padding: 0 var(--space-xs);
+        font-size: 11px;
+    }
+
+    .preconfig-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-xs);
+    }
+
+    .chip-remove {
+        background: transparent;
+        border: 0;
+        color: var(--md-on-surface-variant);
+        min-height: auto;
+        padding: 0 2px;
+        font-size: 14px;
+        line-height: 1;
+    }
+
+    .chip-remove:hover {
+        color: var(--md-error);
+    }
+
+    .panel-divider {
+        border-top: 1px solid var(--md-outline-variant);
+        margin: var(--space-xs) 0;
     }
 
     .board-row {

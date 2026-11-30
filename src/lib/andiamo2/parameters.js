@@ -2,6 +2,11 @@ export const LAYER_COUNT = 4;
 export const MAX_TRAZOS = 1000;
 export const MAX_TOQUES = 1000;
 
+export const DEFAULT_VIRTUAL_CANVAS_WIDTH = 3600;
+export const DEFAULT_VIRTUAL_CANVAS_HEIGHT = 2400;
+export const MIN_VIRTUAL_CANVAS_SIZE = 320;
+export const MAX_VIRTUAL_CANVAS_SIZE = 16000;
+
 export const DEFAULT_ERASE_DURATION_MS = 2000;
 export const MIN_ERASE_DURATION_MS = 200;
 export const MAX_ERASE_DURATION_MS = 12000;

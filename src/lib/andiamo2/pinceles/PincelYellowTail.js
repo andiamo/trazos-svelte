@@ -47,8 +47,8 @@ export class PincelYellowTail extends Pincel {
   pintar(p5, toques, tinta, escala) {
     if (!toques || toques.length === 0) return;
 
-    this.w = p5.width || 1200;
-    this.h = p5.height || 800;
+    this.w = p5._virtualWidth || p5.width || 1200;
+    this.h = p5._virtualHeight || p5.height || 800;
     this.thickness = this.INIT_TH * escala;
 
     if (this.nPoints < toques.length) {

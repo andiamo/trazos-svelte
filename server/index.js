@@ -11,6 +11,12 @@ import { MongoClient } from 'mongodb'
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { cleanupOldGifFiles, saveGifDataUrl } from './gif-utils.js'
+import {
+    cloneVirtualCanvasConfig,
+    DEFAULT_VIRTUAL_CANVAS,
+    normalizeRoomName,
+    normalizeVirtualCanvasConfig
+} from './canvas-config.js'
 
 const scrypt = promisify(scryptCallback)
 
@@ -48,8 +54,13 @@ const io = new Server(server, {
 let db = null
 let mongoClient = null
 const boards = new Map()
+const preconfiguredBoards = new Map()
 const adminSockets = new Set()
 let adminStateTimer = null
+let globalCanvasConfig = cloneVirtualCanvasConfig({
+    width: parseNumber(process.env.DEFAULT_CANVAS_WIDTH, DEFAULT_VIRTUAL_CANVAS.width),
+    height: parseNumber(process.env.DEFAULT_CANVAS_HEIGHT, DEFAULT_VIRTUAL_CANVAS.height)
+}, DEFAULT_VIRTUAL_CANVAS)
 
 app.use(express.json())
 app.use(express.urlencoded({ extended: false }))
@@ -226,21 +237,127 @@ async function handleAdminConnection(socket) {
             return
         }
 
-        const normalized = normalizeAutoEraseFeature(data?.features?.autoEraseOldTrazos)
-        if (!normalized) {
-            callback?.({ ok: false, error: 'invalid_auto_erase' })
-            return
+        if (data?.features?.autoEraseOldTrazos !== undefined) {
+            const normalized = normalizeAutoEraseFeature(data.features.autoEraseOldTrazos)
+            if (!normalized) {
+                callback?.({ ok: false, error: 'invalid_auto_erase' })
+                return
+            }
+            board.features.autoEraseOldTrazos = normalized
         }
 
-        board.features.autoEraseOldTrazos = normalized
+        if (data?.features?.virtualCanvas !== undefined) {
+            const normalizedCanvas = normalizeVirtualCanvasConfig(data.features.virtualCanvas)
+            if (!normalizedCanvas) {
+                callback?.({ ok: false, error: 'invalid_virtual_canvas' })
+                return
+            }
+            board.features.virtualCanvas = normalizedCanvas
+            preconfiguredBoards.set(boardId, normalizedCanvas)
+            if (db) {
+                await db.collection('board_settings').updateOne(
+                    { _id: `room:${boardId}` },
+                    { $set: { type: 'room', boardId, virtualCanvas: normalizedCanvas, updatedAt: new Date() } },
+                    { upsert: true }
+                ).catch((err) => console.error('Failed to persist room canvas setting:', err))
+            }
+        }
 
         try {
             const pruned = await pruneBoardIfNeeded(board)
+            const features = cloneBoardFeatures(board.features)
+            io.to(board.id).emit('boardFeaturesUpdated', {
+                roomId: board.id,
+                features
+            })
             scheduleAdminState()
-            callback?.({ ok: true, pruned, features: cloneBoardFeatures(board.features) })
+            callback?.({ ok: true, pruned, features })
         } catch (err) {
             console.error(err)
             callback?.({ ok: false, error: 'feature_update_failed' })
+        }
+    })
+
+    socket.on('admin:update-global-canvas', async function(data, callback) {
+        const normalized = normalizeVirtualCanvasConfig(data?.virtualCanvas)
+        if (!normalized) {
+            callback?.({ ok: false, error: 'invalid_virtual_canvas' })
+            return
+        }
+
+        globalCanvasConfig = normalized
+        try {
+            if (db) {
+                await db.collection('board_settings').updateOne(
+                    { _id: 'global' },
+                    { $set: { type: 'global', virtualCanvas: normalized, updatedAt: new Date() } },
+                    { upsert: true }
+                )
+            }
+            scheduleAdminState()
+            callback?.({ ok: true, globalCanvas: cloneVirtualCanvasConfig(globalCanvasConfig) })
+        } catch (err) {
+            console.error(err)
+            callback?.({ ok: false, error: 'global_canvas_update_failed' })
+        }
+    })
+
+    socket.on('admin:set-room-canvas', async function(data, callback) {
+        const boardId = normalizeRoomName(data?.board)
+        if (!boardId) {
+            callback?.({ ok: false, error: 'missing_board' })
+            return
+        }
+        const normalized = normalizeVirtualCanvasConfig(data?.virtualCanvas)
+        if (!normalized) {
+            callback?.({ ok: false, error: 'invalid_virtual_canvas' })
+            return
+        }
+
+        preconfiguredBoards.set(boardId, normalized)
+        try {
+            if (db) {
+                await db.collection('board_settings').updateOne(
+                    { _id: `room:${boardId}` },
+                    { $set: { type: 'room', boardId, virtualCanvas: normalized, updatedAt: new Date() } },
+                    { upsert: true }
+                )
+            }
+
+            const liveBoard = boards.get(boardId)
+            if (liveBoard) {
+                liveBoard.features.virtualCanvas = cloneVirtualCanvasConfig(normalized)
+                io.to(liveBoard.id).emit('boardFeaturesUpdated', {
+                    roomId: liveBoard.id,
+                    features: cloneBoardFeatures(liveBoard.features)
+                })
+            }
+
+            scheduleAdminState()
+            callback?.({ ok: true, board: boardId, virtualCanvas: cloneVirtualCanvasConfig(normalized) })
+        } catch (err) {
+            console.error(err)
+            callback?.({ ok: false, error: 'room_canvas_update_failed' })
+        }
+    })
+
+    socket.on('admin:delete-room-canvas', async function(data, callback) {
+        const boardId = normalizeRoomName(data?.board)
+        if (!boardId) {
+            callback?.({ ok: false, error: 'missing_board' })
+            return
+        }
+
+        preconfiguredBoards.delete(boardId)
+        try {
+            if (db) {
+                await db.collection('board_settings').deleteOne({ _id: `room:${boardId}` })
+            }
+            scheduleAdminState()
+            callback?.({ ok: true, board: boardId })
+        } catch (err) {
+            console.error(err)
+            callback?.({ ok: false, error: 'room_canvas_delete_failed' })
         }
     })
 
@@ -469,18 +586,20 @@ function ensureBoard(boardId, isPrivate = false) {
             sockets: new Map(),
             activeStrokes: new Map(),
             chatUsernames: [],
-            features: defaultBoardFeatures()
+            features: defaultBoardFeatures(boardId)
         })
     }
     return boards.get(boardId)
 }
 
-function defaultBoardFeatures() {
+function defaultBoardFeatures(boardId = '') {
+    const presetCanvas = boardId ? preconfiguredBoards.get(boardId) : null
     return {
         autoEraseOldTrazos: {
             enabled: false,
             maxTrazos: autoEraseDefaultMaxTrazos
-        }
+        },
+        virtualCanvas: cloneVirtualCanvasConfig(presetCanvas || globalCanvasConfig, globalCanvasConfig)
     }
 }
 
@@ -489,7 +608,8 @@ function cloneBoardFeatures(features) {
         autoEraseOldTrazos: {
             enabled: Boolean(features?.autoEraseOldTrazos?.enabled),
             maxTrazos: Number(features?.autoEraseOldTrazos?.maxTrazos || autoEraseDefaultMaxTrazos)
-        }
+        },
+        virtualCanvas: cloneVirtualCanvasConfig(features?.virtualCanvas, globalCanvasConfig)
     }
 }
 
@@ -547,7 +667,8 @@ function emitBoardSessionInfo(socket, board, boardExisted) {
         onlineUsers: board.sockets.size,
         joinedExistingBoard: boardExisted,
         isPrivate: board.isPrivate,
-        users: getBoardUsernames(board)
+        users: getBoardUsernames(board),
+        features: cloneBoardFeatures(board.features)
     })
 }
 
@@ -652,6 +773,14 @@ async function buildAdminState() {
 
     return {
         generatedAt: new Date().toISOString(),
+        globalCanvas: cloneVirtualCanvasConfig(globalCanvasConfig),
+        preconfiguredBoards: Array.from(preconfiguredBoards.entries())
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([id, virtualCanvas]) => ({
+                id,
+                online: boards.has(id),
+                virtualCanvas: cloneVirtualCanvasConfig(virtualCanvas)
+            })),
         totals,
         boards: boardStates
     }
@@ -1033,8 +1162,23 @@ async function initDB() {
         name: 'timestamp_ttl_idx',
         expireAfterSeconds: memoryTtlSeconds
     })
+    await loadBoardSettings()
     console.log('Connected successfully to Mongo')
     console.log('Mongo running on: ' + mongoUrl)
+}
+
+async function loadBoardSettings() {
+    if (!db) return
+    const docs = await db.collection('board_settings').find({}).toArray()
+    for (const doc of docs) {
+        if (doc._id === 'global') {
+            const normalized = normalizeVirtualCanvasConfig(doc.virtualCanvas)
+            if (normalized) globalCanvasConfig = normalized
+        } else if (doc.type === 'room' && doc.boardId) {
+            const normalized = normalizeVirtualCanvasConfig(doc.virtualCanvas)
+            if (normalized) preconfiguredBoards.set(String(doc.boardId), normalized)
+        }
+    }
 }
 
 async function ensureIndex(collection, keys, options) {

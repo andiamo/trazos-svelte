@@ -2,6 +2,8 @@ import { writable } from 'svelte/store';
 import {
   DEFAULT_ERASE_DURATION_MS,
   DEFAULT_SCALE,
+  DEFAULT_VIRTUAL_CANVAS_HEIGHT,
+  DEFAULT_VIRTUAL_CANVAS_WIDTH,
   FIXED_STROKE_AT_INIT,
   LOOPING_AT_INIT,
   SINGLE_SHOT_AT_INIT
@@ -27,9 +29,25 @@ export const layers = writable([[], [], [], []]);
 
 export const openModals = writable(0);
 
+export const virtualCanvas = writable({
+  width: DEFAULT_VIRTUAL_CANVAS_WIDTH,
+  height: DEFAULT_VIRTUAL_CANVAS_HEIGHT
+});
+
+export const viewport = writable({
+  viewWidth: 1200,
+  viewHeight: 800,
+  panX: 0,
+  panY: 0,
+  targetPanX: 0,
+  targetPanY: 0
+});
+
 export const boardActions = writable({
   closeJoinedStroke: null,
-  deleteLayer: null
+  deleteLayer: null,
+  setPan: null,
+  centerPan: null
 });
 
 export const canvasParams = writable({

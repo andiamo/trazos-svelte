@@ -190,6 +190,7 @@ export class Trazo {
 
     if (indice < 0) return;
     const atoques = this.toques.slice(0, indice + 1);
+    this.atoques = atoques;
     const alpha = Math.max(
       0,
       Math.min(255, opacidadCapa * this.factorOpacidad * factorBorrado * 255)

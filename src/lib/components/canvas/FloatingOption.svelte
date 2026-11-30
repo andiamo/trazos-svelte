@@ -5,13 +5,17 @@
     export let active = true;
     let optionsVisible = false;
     let wrapper;
+    let pointerDownInside = false;
 
     function syncModalState(isOpen){
         if (isOpen) {
             $openModals = $openModals + 1;
+            document.addEventListener('pointerdown', handlePointerDownCapture, true);
             document.addEventListener('click', handleOutsideClick);
         } else {
-            $openModals = $openModals - 1;
+            $openModals = Math.max(0, $openModals - 1);
+            pointerDownInside = false;
+            document.removeEventListener('pointerdown', handlePointerDownCapture, true);
             document.removeEventListener('click', handleOutsideClick);
         }
     }
@@ -30,13 +34,25 @@
         syncModalState(optionsVisible);
     }
 
+    function handlePointerDownCapture(event) {
+        pointerDownInside = Boolean(wrapper && wrapper.contains(event.target));
+    }
+
     function handleOutsideClick(event) {
+        if (pointerDownInside) {
+            pointerDownInside = false;
+            return;
+        }
         if (optionsVisible && wrapper && !wrapper.contains(event.target)) {
             closeOptions();
         }
     }
 
     onDestroy(() => {
+        if (optionsVisible) {
+            $openModals = Math.max(0, $openModals - 1);
+        }
+        document.removeEventListener('pointerdown', handlePointerDownCapture, true);
         document.removeEventListener('click', handleOutsideClick);
     });
     

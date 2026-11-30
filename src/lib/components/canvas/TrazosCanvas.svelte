@@ -10,6 +10,8 @@
     import P5 from 'p5-svelte';
     import { onMount, onDestroy } from 'svelte';
     import MultiMap from '$lib/andiamo/multimap';
+    import { NumeroInterpolado } from '$lib/andiamo2/interpolacion';
+    import { centerPan, clampPan, normalizeVirtualCanvas, screenToCanvas } from '$lib/andiamo2/pan';
     import {
         DEFAULT_ERASE_DURATION_MS,
         MAX_TRAZOS
@@ -23,11 +25,14 @@
         currentGesture,
         layers,
         openModals,
+        otherGestures,
         p,
         prevGesture,
-        reset
+        reset,
+        viewport,
+        virtualCanvas
     } from '$lib/stores/boardStore';
-    import { clientConnect, deleteLayer as emitDeleteLayer, id, socket } from '$lib/stores/socketStore';
+    import { boardFeatures, clientConnect, deleteLayer as emitDeleteLayer, id, socket } from '$lib/stores/socketStore';
     import { loadCanvasUsername } from '$lib/stores/usernameStore';
     import { languageStore } from '$lib/stores/languageStore';
 
@@ -38,12 +43,17 @@
     let _p5;
     let replayQueue = [];
     let replayStartAt = null;
-    const otherGestures = [
-        new MultiMap(),
-        new MultiMap(),
-        new MultiMap(),
-        new MultiMap()
-    ];
+    const panXInterp = new NumeroInterpolado(0);
+    const panYInterp = new NumeroInterpolado(0);
+    let hasInitializedPan = false;
+    let lastSyncedViewport = {
+        viewWidth: 0,
+        viewHeight: 0,
+        panX: NaN,
+        panY: NaN,
+        targetPanX: NaN,
+        targetPanY: NaN
+    };
 
     function debugTrazosSocketEnabled() {
         if (typeof window === 'undefined') return false;
@@ -120,7 +130,91 @@
         }
     }
 
+    $: if ($boardFeatures?.virtualCanvas) {
+        applyVirtualCanvasDimensions($boardFeatures.virtualCanvas, !hasInitializedPan);
+        hasInitializedPan = true;
+    }
+
+    function syncViewportStore() {
+        if (!_p5) return;
+        const viewWidth = _p5.width || 1200;
+        const viewHeight = _p5.height || 800;
+        const panX = panXInterp.valor;
+        const panY = panYInterp.valor;
+        const targetPanX = panXInterp.objetivo;
+        const targetPanY = panYInterp.objetivo;
+
+        if (
+            lastSyncedViewport.viewWidth === viewWidth &&
+            lastSyncedViewport.viewHeight === viewHeight &&
+            Math.abs(lastSyncedViewport.panX - panX) < 0.05 &&
+            Math.abs(lastSyncedViewport.panY - panY) < 0.05 &&
+            lastSyncedViewport.targetPanX === targetPanX &&
+            lastSyncedViewport.targetPanY === targetPanY
+        ) {
+            return;
+        }
+
+        lastSyncedViewport = { viewWidth, viewHeight, panX, panY, targetPanX, targetPanY };
+        viewport.set({ viewWidth, viewHeight, panX, panY, targetPanX, targetPanY });
+    }
+
+    function applyVirtualCanvasDimensions(nextDims, shouldCenter = false) {
+        const normalized = normalizeVirtualCanvas(nextDims);
+        virtualCanvas.set(normalized);
+        if (!_p5) return;
+
+        _p5._virtualWidth = normalized.width;
+        _p5._virtualHeight = normalized.height;
+
+        if (shouldCenter) {
+            const centered = centerPan(_p5.width, _p5.height, normalized.width, normalized.height);
+            panXInterp.valor = centered.panX;
+            panXInterp.objetivo = centered.panX;
+            panXInterp.velocidad = 0;
+            panXInterp.interpolando = false;
+            panYInterp.valor = centered.panY;
+            panYInterp.objetivo = centered.panY;
+            panYInterp.velocidad = 0;
+            panYInterp.interpolando = false;
+        } else {
+            const clamped = clampPan(
+                panXInterp.objetivo,
+                panYInterp.objetivo,
+                _p5.width,
+                _p5.height,
+                normalized.width,
+                normalized.height
+            );
+            panXInterp.establecerObjetivo(clamped.panX);
+            panYInterp.establecerObjetivo(clamped.panY);
+        }
+        syncViewportStore();
+    }
+
+    function setPan(nextX, nextY) {
+        if (!_p5) return;
+        const dims = $virtualCanvas;
+        const clamped = clampPan(nextX, nextY, _p5.width, _p5.height, dims.width, dims.height);
+        panXInterp.establecerObjetivo(clamped.panX);
+        panYInterp.establecerObjetivo(clamped.panY);
+        syncViewportStore();
+    }
+
+    function recenterPan() {
+        if (!_p5) return;
+        const dims = $virtualCanvas;
+        const centered = centerPan(_p5.width, _p5.height, dims.width, dims.height);
+        panXInterp.establecerObjetivo(centered.panX);
+        panYInterp.establecerObjetivo(centered.panY);
+        syncViewportStore();
+    }
+
     onMount(() => {
+        otherGestures.set([new MultiMap(), new MultiMap(), new MultiMap(), new MultiMap()]);
+        layers.set([[], [], [], []]);
+        currentGesture.set(null);
+
         const storedUsername = loadCanvasUsername();
         clientConnect(storedUsername);
         $socket?.on('externalMouseEvent', externalMouseEvent);
@@ -132,7 +226,9 @@
 
         boardActions.set({
             closeJoinedStroke,
-            deleteLayer: deleteLocalAndEmitLayer
+            deleteLayer: deleteLocalAndEmitLayer,
+            setPan,
+            centerPan: recenterPan
         });
 
         window.addEventListener('keydown', handleKeyDown);
@@ -140,7 +236,7 @@
 
     onDestroy(() => {
         window.removeEventListener('keydown', handleKeyDown);
-        boardActions.set({ closeJoinedStroke: null, deleteLayer: null });
+        boardActions.set({ closeJoinedStroke: null, deleteLayer: null, setPan: null, centerPan: null });
         $p?.remove();
         $socket?.disconnect();
     });
@@ -154,19 +250,61 @@
             const h = window.innerHeight;
             $canvas = p5.createCanvas(w, h);
             reset();
+
+            const initialDims = normalizeVirtualCanvas($boardFeatures?.virtualCanvas || $virtualCanvas);
+            virtualCanvas.set(initialDims);
+            p5._virtualWidth = initialDims.width;
+            p5._virtualHeight = initialDims.height;
+
+            const centered = centerPan(p5.width, p5.height, initialDims.width, initialDims.height);
+            panXInterp.valor = centered.panX;
+            panXInterp.objetivo = centered.panX;
+            panXInterp.velocidad = 0;
+            panXInterp.interpolando = false;
+            panYInterp.valor = centered.panY;
+            panYInterp.objetivo = centered.panY;
+            panYInterp.velocidad = 0;
+            panYInterp.interpolando = false;
+            hasInitializedPan = Boolean($boardFeatures?.virtualCanvas);
+            syncViewportStore();
         };
 
         p5.windowResized = () => {
             p5.resizeCanvas(window.innerWidth, window.innerHeight);
+            const dims = $virtualCanvas;
+            const clamped = clampPan(
+                panXInterp.objetivo,
+                panYInterp.objetivo,
+                p5.width,
+                p5.height,
+                dims.width,
+                dims.height
+            );
+            panXInterp.establecerObjetivo(clamped.panX);
+            panYInterp.establecerObjetivo(clamped.panY);
+            syncViewportStore();
         };
 
         p5.draw = () => {
             p5.background(0);
+            panXInterp.actualizar();
+            panYInterp.actualizar();
+            syncViewportStore();
             drainReplayQueue(p5);
             const nowMs = p5.millis();
 
+            p5.push();
+            p5.translate(-panXInterp.valor, -panYInterp.valor);
+
+            p5.push();
+            p5.noFill();
+            p5.stroke(255, 255, 255, 28);
+            p5.strokeWeight(1);
+            p5.rect(0, 0, $virtualCanvas.width, $virtualCanvas.height);
+            p5.pop();
+
             for (let i = $layers.length - 1; i >= 0; i--) {
-                const other = otherGestures[i];
+                const other = $otherGestures[i];
                 const remoteStrokes = other.values();
                 for (let j = 0; j < remoteStrokes.length; j++) {
                     const trazo = remoteStrokes[j];
@@ -189,6 +327,8 @@
                     $currentGesture.dibujate(p5, 1, nowMs);
                 }
             }
+
+            p5.pop();
         };
 
         p5.mousePressed = (event) => gestureStart(p5, event);
@@ -246,7 +386,7 @@
     }
 
     function findOpenRemoteTrazo(layer, gestureKey) {
-        const list = otherGestures[layer]?.get(gestureKey);
+        const list = $otherGestures[layer]?.get(gestureKey);
         if (!list || !list.length) return null;
         for (let i = list.length - 1; i >= 0; i--) {
             if (!list[i].cerrado) return list[i];
@@ -283,7 +423,7 @@
                     ownerId: data.id
                 });
                 trazo.remoteComplete = false;
-                otherGestures[layer].put(gestureKey, trazo);
+                $otherGestures[layer].put(gestureKey, trazo);
             }
 
             const tRel = Number.isFinite(data.t) && trazo.toques.length > 0 ? data.t : 0;
@@ -383,7 +523,7 @@
         replayQueue = replayQueue.filter((item) => !replayEventMatchesDelete(item.data, data));
 
         if (gestureId) {
-            fadeGestures(otherGestures[layer] ? otherGestures[layer].get(gestureId) : [], nowMs);
+            fadeGestures($otherGestures[layer] ? $otherGestures[layer].get(gestureId) : [], nowMs);
             fadeGestures($layers[layer].filter((trazo) => trazo.gestureId == gestureId), nowMs);
             if ($currentGesture && $currentGesture.gestureId == gestureId) {
                 $currentGesture.remover(nowMs);
@@ -394,8 +534,8 @@
         }
 
         fadeGestures(
-            otherGestures[layer]
-                ? otherGestures[layer].values().filter((trazo) => trazo.ownerId == deleteId)
+            $otherGestures[layer]
+                ? $otherGestures[layer].values().filter((trazo) => trazo.ownerId == deleteId)
                 : [],
             nowMs
         );
@@ -499,13 +639,15 @@
         }
 
         const tRel = Math.max(0, Math.round(nowMs - $currentGesture.tiempoComienzo));
-        const toque = crearToque(p5.mouseX, p5.mouseY, p5.pmouseX, p5.pmouseY, tRel, true);
+        const pos = screenToCanvas(p5.mouseX, p5.mouseY, panXInterp.valor, panYInterp.valor);
+        const prevPos = screenToCanvas(p5.pmouseX, p5.pmouseY, panXInterp.valor, panYInterp.valor);
+        const toque = crearToque(pos.x, pos.y, prevPos.x, prevPos.y, tRel, true);
         $currentGesture.agregarUnToque(toque);
 
         const movement = {
             e: 'PRESS',
-            x: p5.mouseX,
-            y: p5.mouseY,
+            x: pos.x,
+            y: pos.y,
             t: tRel,
             color: $canvasParams.color,
             alpha: $canvasParams.alpha,
@@ -532,13 +674,15 @@
 
         const nowMs = p5.millis();
         const tRel = Math.max(0, Math.round(nowMs - $currentGesture.tiempoComienzo));
-        const toque = crearToque(p5.mouseX, p5.mouseY, p5.pmouseX, p5.pmouseY, tRel, false);
+        const pos = screenToCanvas(p5.mouseX, p5.mouseY, panXInterp.valor, panYInterp.valor);
+        const prevPos = screenToCanvas(p5.pmouseX, p5.pmouseY, panXInterp.valor, panYInterp.valor);
+        const toque = crearToque(pos.x, pos.y, prevPos.x, prevPos.y, tRel, false);
         $currentGesture.agregarUnToque(toque);
 
         const movement = {
             e: 'DRAGGED',
-            x: p5.mouseX,
-            y: p5.mouseY,
+            x: pos.x,
+            y: pos.y,
             t: tRel,
             color: $canvasParams.color,
             scale: $canvasParams.scale,
@@ -559,14 +703,16 @@
 
         const nowMs = p5.millis();
         const tRel = Math.max(0, Math.round(nowMs - $currentGesture.tiempoComienzo));
-        const toque = crearToque(p5.mouseX, p5.mouseY, p5.pmouseX, p5.pmouseY, tRel, false);
+        const pos = screenToCanvas(p5.mouseX, p5.mouseY, panXInterp.valor, panYInterp.valor);
+        const prevPos = screenToCanvas(p5.pmouseX, p5.pmouseY, panXInterp.valor, panYInterp.valor);
+        const toque = crearToque(pos.x, pos.y, prevPos.x, prevPos.y, tRel, false);
         $currentGesture.agregarUnToque(toque);
 
         const isJoining = $canvasParams.grouping;
         const movement = {
             e: 'RELEASED',
-            x: p5.mouseX,
-            y: p5.mouseY,
+            x: pos.x,
+            y: pos.y,
             t: tRel,
             color: $canvasParams.color,
             scale: $canvasParams.scale,

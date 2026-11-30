@@ -3,6 +3,8 @@
     import LoopIcon from '$lib/components/icons/LoopIcon.svelte';
     import NoloopIcon from '$lib/components/icons/NoloopIcon.svelte';
     import BrushIcon from '$lib/components/icons/BrushIcon.svelte';
+    import MinimapIcon from '$lib/components/icons/MinimapIcon.svelte';
+    import MinimapDrawer from '$lib/components/canvas/MinimapDrawer.svelte';
     import trash from '$lib/images/icons/tacho.svg';
     import trashPressed from '$lib/images/icons/tacho_click.svg';
     import { boardActions, canvasParams } from '$lib/stores/boardStore';
@@ -32,6 +34,7 @@
     let brushFloatingOption;
     let modeFloatingOption;
     let colorFloatingOption;
+    let minimapFloatingOption;
 
     const colors = STROKE_COLORS;
     const _layers = [0, 1, 2, 3];
@@ -315,6 +318,17 @@
                 <div class="selected-color" style={`background-color: ${currentColorObj.css}`}/>
             </div>
         </FloatingOption>
+
+        <FloatingOption bind:this={minimapFloatingOption}>
+            <div slot="optionSelector">
+                <MinimapDrawer />
+            </div>
+            <div slot="selectedOption">
+                <div class="selected-minimap" title={isEs ? 'Minimapa y desplazamiento' : 'Minimap & pan'}>
+                    <MinimapIcon />
+                </div>
+            </div>
+        </FloatingOption>
     </div>
 </div>
 
@@ -337,7 +351,7 @@
         position: relative;
         flex-wrap: nowrap;
     }
-    .selected-layer,.selected-speed,.selected-loop,.selected-brush{
+    .selected-layer,.selected-speed,.selected-loop,.selected-brush,.selected-minimap{
         display: flex;
         margin: auto;
     }
@@ -519,9 +533,11 @@
 
     @media (max-width: 540px) {
         :global(.floating-opt) {
+            box-sizing: border-box;
             width: 38px !important;
             height: 38px !important;
-            margin: 4px !important;
+            margin: 3px !important;
+            padding: 3px !important;
         }
     }
 
