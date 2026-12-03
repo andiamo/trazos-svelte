@@ -215,4 +215,14 @@ npm run test:load -- --clients=10,25,50,100 --duration=2500
 | 50 | 1 | 15 | 209.09ms | 444.4 | 21,775.4 | 1,382.6 | 100% | 59.97ms | 66.54ms | 75.55ms | 9.4% | 99.05 | 12.62ms | 0 |
 | **100** | **1** | **30** | **567.50ms** | **889.4** | **88,054.5** | **2,767.1** | **100%** | **60.50ms** | **65.57ms** | **72.03ms** | **10.9%** | **108.98** | **12.40ms** | **0** |
 
+---
+
+## 9. Optimization Pass #3: MongoDB Write Batching, In-Memory Admin Stats, Indexed Deletes & Replay Limit
+
+Implemented via [`server/mongo-lines-store.js`](../server/mongo-lines-store.js), [`server/board-stats.js`](../server/board-stats.js), and [`server/index.js`](../server/index.js) (`TRAZOS_MONGO_FLUSH_MS=250`, `TRAZOS_MONGO_BATCH_MAX=200`, `TRAZOS_MEMORY_REPLAY_LIMIT=2000`, `TRAZOS_ADMIN_STATE_INTERVAL_MS=500`). See [`MONGODB_OPTIMIZATION.md`](./MONGODB_OPTIMIZATION.md) for details and droplet `wiredTigerCacheSizeGB` guidance.
+
+Regression benchmark (`memory=off`, `100` clients in `1` room):
+- `2,883.4 outPkt/s`, `100%` delivery, `11.7%` CPU, `103.08 MB` RSS, `11.83 ms` EL p95, `65.46 ms` Lat p95, `0` errors.
+
+
 
