@@ -248,9 +248,12 @@ export async function runClientLoadScenario({
                 })
             })
 
-            socket.once('boardSessionInfo', () => {
+            socket.once('boardSessionInfo', (info) => {
                 sessionReadyAt = performance.now()
                 joinLatenciesMs.push(sessionReadyAt - startAt)
+                if (Number.isFinite(info?.onlineUsers)) {
+                    latestPresenceCount = info.onlineUsers
+                }
                 clearTimeout(timer)
                 resolve()
             })

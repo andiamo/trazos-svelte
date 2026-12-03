@@ -14,6 +14,7 @@ import { cleanupOldGifFiles, saveGifDataUrl } from './gif-utils.js'
 import { createRoomBroadcastBatcher } from './broadcast-batcher.js'
 import { createBoardReplayManager } from './board-replay.js'
 import { createMongoLinesStore } from './mongo-lines-store.js'
+import { createPresenceScheduler } from './presence-scheduler.js'
 import {
     createEmptyStats,
     mergeSeededBoardStats,
@@ -36,6 +37,10 @@ const replayLimit = Math.max(0, parseNumber(process.env.TRAZOS_MEMORY_REPLAY_LIM
 const mongoFlushMs = Math.max(0, parseNumber(process.env.TRAZOS_MONGO_FLUSH_MS, 250))
 const mongoBatchMax = Math.max(1, parseNumber(process.env.TRAZOS_MONGO_BATCH_MAX, 200))
 const adminStateIntervalMs = Math.max(100, parseNumber(process.env.TRAZOS_ADMIN_STATE_INTERVAL_MS, 500))
+const presenceDebounceMs = Math.max(0, parseNumber(process.env.TRAZOS_PRESENCE_DEBOUNCE_MS, 150))
+const presenceMaxWaitMs = Math.max(0, parseNumber(process.env.TRAZOS_PRESENCE_MAX_WAIT_MS, 400))
+const activeBoardsCacheTtlMs = Math.max(0, parseNumber(process.env.TRAZOS_ACTIVE_BOARDS_CACHE_MS, 1000))
+const globalConnectionsBroadcast = parseBoolean(process.env.TRAZOS_GLOBAL_CONNECTIONS_BROADCAST, false)
 const replayBufferMaxEvents = Math.max(0, parseNumber(process.env.TRAZOS_REPLAY_BUFFER_MAX, 2000))
 const disconnectEraseGraceMs = Math.max(0, parseNumber(process.env.TRAZOS_DISCONNECT_ERASE_GRACE_MS, 15000))
 const broadcastBatchMs = Math.max(0, parseNumber(process.env.TRAZOS_BROADCAST_BATCH_MS, 25))
@@ -66,12 +71,19 @@ const broadcastBatcher = createRoomBroadcastBatcher({
 const boardReplay = createBoardReplayManager({
     maxEventsPerBoard: replayBufferMaxEvents
 })
+const presenceScheduler = createPresenceScheduler({
+    io,
+    debounceMs: presenceDebounceMs,
+    maxWaitMs: presenceMaxWaitMs,
+    getUsernames: getBoardUsernames
+})
 
 let db = null
 let mongoClient = null
 const boards = new Map()
 const adminSockets = new Set()
 let adminStateTimer = null
+let activeBoardsCache = { json: null, expiresAt: 0 }
 const linesStore = createMongoLinesStore({
     getCollection: () => (memoryReady() ? db.collection(linesCollectionName) : null),
     flushIntervalMs: mongoFlushMs,
@@ -137,10 +149,22 @@ app.post('/api/gifs/giphy', express.text({ type: '*/*', limit: gifMaxBytes }), a
 
 app.get('/api/boards/active', function(req, res) {
     res.setHeader('Content-Type', 'application/json')
-    res.send(JSON.stringify({
+    const now = Date.now()
+    if (activeBoardsCacheTtlMs > 0 && activeBoardsCache.json && now < activeBoardsCache.expiresAt) {
+        res.send(activeBoardsCache.json)
+        return
+    }
+    const payload = JSON.stringify({
         boards: getActiveBoards(),
-        updatedAt: new Date().toISOString()
-    }))
+        updatedAt: new Date(now).toISOString()
+    })
+    if (activeBoardsCacheTtlMs > 0) {
+        activeBoardsCache = {
+            json: payload,
+            expiresAt: now + activeBoardsCacheTtlMs
+        }
+    }
+    res.send(payload)
 })
 
 app.get('/admin/api/session', async function(req, res) {
@@ -306,9 +330,11 @@ function handleBoardConnection(socket) {
     emitBoardPresence(board)
     scheduleAdminState()
 
-    io.emit('connections', {
-        connections: getOnlineUserCount()
-    })
+    if (globalConnectionsBroadcast) {
+        io.emit('connections', {
+            connections: getOnlineUserCount()
+        })
+    }
 
     function setCanvasUsername(rawUsername) {
         const normalizedUsername = normalizeUsername(rawUsername)
@@ -503,6 +529,7 @@ function handleBoardConnection(socket) {
 
         if (board.sockets.size < 1) {
             clearPendingDisconnectErases(board)
+            presenceScheduler.clear(board)
             broadcastBatcher.clear(board)
             if (memoryReady()) {
                 linesStore.deleteBoard(roomId).catch((error) => {
@@ -510,6 +537,7 @@ function handleBoardConnection(socket) {
                 })
             }
             boards.delete(roomId)
+            activeBoardsCache.expiresAt = 0
         } else if (disconnectedTrazosId && !boardHasTrazosId(board, disconnectedTrazosId)) {
             const isCleanDisconnect = reason === 'client namespace disconnect'
             if (isCleanDisconnect || disconnectEraseGraceMs <= 0) {
@@ -521,15 +549,18 @@ function handleBoardConnection(socket) {
             }
         }
 
-        io.emit('user_disconnected', {
-            connections: getOnlineUserCount()
-        })
+        if (globalConnectionsBroadcast) {
+            io.emit('user_disconnected', {
+                connections: getOnlineUserCount()
+            })
+        }
         scheduleAdminState()
     })
 }
 
 function ensureBoard(boardId, isPrivate = false) {
     if (!boards.has(boardId)) {
+        activeBoardsCache.expiresAt = 0
         const now = new Date()
         boards.set(boardId, {
             id: boardId,
@@ -542,6 +573,8 @@ function ensureBoard(boardId, isPrivate = false) {
             activeStrokesBySocket: new Map(),
             pendingBroadcasts: [],
             broadcastTimer: null,
+            presenceTimer: null,
+            presenceFirstScheduledAt: null,
             pendingDisconnectErases: new Map(),
             seq: 0,
             evictedBeforeSeq: 0,
@@ -618,11 +651,7 @@ function getBoardUsernames(board) {
 }
 
 function emitBoardPresence(board) {
-    io.to(board.id).emit('boardPresence', {
-        roomId: board.id,
-        onlineUsers: board.sockets.size,
-        users: getBoardUsernames(board)
-    })
+    presenceScheduler.schedule(board)
 }
 
 function emitBoardSessionInfo(socket, board, boardExisted) {

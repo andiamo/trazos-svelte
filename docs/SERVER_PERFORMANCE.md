@@ -224,5 +224,26 @@ Implemented via [`server/mongo-lines-store.js`](../server/mongo-lines-store.js),
 Regression benchmark (`memory=off`, `100` clients in `1` room):
 - `2,883.4 outPkt/s`, `100%` delivery, `11.7%` CPU, `103.08 MB` RSS, `11.83 ms` EL p95, `65.46 ms` Lat p95, `0` errors.
 
+---
+
+## 10. Optimization Pass #4: Presence Debouncing, Global Broadcast Removal & `/api/boards/active` Cache
+
+Implemented via [`server/presence-scheduler.js`](../server/presence-scheduler.js) and [`server/index.js`](../server/index.js) (`TRAZOS_PRESENCE_DEBOUNCE_MS=150`, `TRAZOS_PRESENCE_MAX_WAIT_MS=400`, `TRAZOS_ACTIVE_BOARDS_CACHE_MS=1000`, `TRAZOS_GLOBAL_CONNECTIONS_BROADCAST=false`). See [`PRESENCE_OPTIMIZATION.md`](./PRESENCE_OPTIMIZATION.md) for details.
+
+Command:
+```bash
+npm run test:load -- --clients=10,25,50,100 --duration=2500
+```
+
+| Clients | Rooms | Drawers | Join p95 | In/s | Out/s | OutPkt/s | Deliv % | Lat p50 | Lat p95 | Lat max | CPU % | RSS MB | EL p95 | Errors |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 1 | 3 | 51.68ms | 87.9 | 791.0 | 277.1 | 100% | 61.27ms | 65.01ms | 70.22ms | 5.6% | 82.91 | 12.07ms | 0 |
+| 25 | 1 | 8 | 63.45ms | 235.4 | 5,648.5 | 695.7 | 100% | 61.25ms | 64.76ms | 70.81ms | 8.1% | 87.88 | 12.25ms | 0 |
+| 50 | 1 | 15 | 161.00ms | 442.3 | 21,673.1 | 1,403.2 | 100% | 60.11ms | 63.46ms | 70.54ms | 11.3% | 98.30 | 12.26ms | 0 |
+| **100** | **1** | **30** | **326.00ms** | **878.7** | **86,990.2** | **2,843.4** | **100%** | **55.36ms** | **65.39ms** | **75.52ms** | **13.1%** | **106.59** | **12.92ms** | **0** |
+
+`Join p95` at 100 simultaneous clients dropped to **`326.00 ms`** (from `567.50–727.12 ms`), while drawing throughput remained steady at **`13.1%` CPU** and **`12.92 ms` EL p95**.
+
+
 
 
