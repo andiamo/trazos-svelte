@@ -1,0 +1,173 @@
+# Server Performance Testing & Baseline Benchmarks
+
+This document explains how to run the automated server performance tests and load benchmarks in `trazos-svelte`, what each metric measures, and the baseline results recorded on the current unmodified server before applying optimizations.
+
+---
+
+## 1. Test Suite Architecture
+
+The performance tooling lives under [`server/`](../server/) and is wired into [`package.json`](../package.json):
+
+| File | Role |
+| :--- | :--- |
+| [`server/perf-probe.js`](../server/perf-probe.js) | Preloaded into spawned test servers via Node `--import`. Measures server CPU %, RSS/heap memory, and event-loop delay (`monitorEventLoopDelay`) over IPC without modifying [`server/index.js`](../server/index.js). |
+| [`server/load-harness.js`](../server/load-harness.js) | Spawns isolated server instances on ephemeral ports (`startTestServer`) and simulates realistic Socket.IO drawing clients (`runClientLoadScenario`), including `clientConnectionEvent`, `PRESS`/`DRAGGED`/`RELEASED` strokes, presence updates, and `/api/boards/active` polling. |
+| [`server/performance.test.js`](../server/performance.test.js) | Fast integration and scalability assertions executed by `npm test` (`node --test`). Verifies delivery, presence accuracy, room isolation, cleanup on disconnect, and latency/event-loop bounds across `[5, 15, 30]` simulated clients. |
+| [`server/load-benchmark.js`](../server/load-benchmark.js) | Parameterized CLI benchmark (`npm run test:load`) that evaluates performance across a range of simulated clients (default `10,25,50,100`) and prints a summary comparison table or JSON output. |
+
+---
+
+## 2. Prerequisites
+
+1. **Dependencies installed:**
+   ```bash
+   cd trazos-svelte
+   npm install
+   ```
+2. **SvelteKit production build present:**
+   [`server/index.js`](../server/index.js) imports `../build/handler.js`, so run a build if `./build/` does not exist yet:
+   ```bash
+   npm run build
+   ```
+3. **MongoDB (optional):**
+   By default, the performance tests and benchmarks run with `TRAZOS_MEMORY_ENABLED=false` so they work out of the box and isolate Express/Socket.IO overhead. Pass `--memory=on` to `test:load` when benchmarking with a local MongoDB instance running.
+
+---
+
+## 3. Running the Performance Tests
+
+### A. Automated Test Suite (`npm test`)
+
+Runs all unit tests plus [`server/performance.test.js`](../server/performance.test.js):
+
+```bash
+npm test
+```
+
+To run only the server scalability and isolation tests:
+
+```bash
+node --test ./server/performance.test.js
+```
+
+To override the simulated client tiers used by `performance.test.js`:
+
+```bash
+TRAZOS_PERF_CLIENTS=10,25,50 npm test
+```
+
+### B. Full Load Benchmark (`npm run test:load`)
+
+Evaluates server behavior across a range of simulated client counts:
+
+```bash
+npm run test:load
+```
+
+By default, this runs tiers `[10, 25, 50, 100]` in a single room with 30% of clients actively drawing at 30 events/sec for 3.5 seconds per tier (`memory=off`).
+
+#### CLI Options
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--clients=10,25,50,100` | `10,25,50,100` | Comma-separated client counts to evaluate. |
+| `--rooms=1` | `1` | Number of rooms to distribute clients across (`1` = worst-case single-room fan-out). |
+| `--drawer-ratio=0.3` | `0.3` | Fraction of connected clients actively emitting strokes (`min 1`). |
+| `--rate=30` | `30` | Stroke events per second per active drawer (`PRESS`, `DRAGGED`, `RELEASED`). |
+| `--duration=3500` | `3500` | Active drawing phase duration per tier in milliseconds. |
+| `--settle=800` | `800` | Post-draw wait window in milliseconds to receive in-flight broadcasts. |
+| `--memory=off\|on` | `off` | Enables MongoDB persistence (`TRAZOS_MEMORY_ENABLED=true`) on the spawned server. |
+| `--http-poll=1000` | `1000` | Polls `GET /api/boards/active` every `N` ms (`0` disables polling). |
+| `--url=http://...` | *(local)* | Benchmarks an already-running server instead of spawning a local child process. |
+| `--json` | `false` | Outputs full JSON metrics instead of the formatted summary table. |
+
+#### Common Scenarios
+
+- **Single-room scaling (matches the 100-user event scenario):**
+  ```bash
+  npm run test:load -- --clients=10,25,50,100 --duration=2500
+  ```
+- **Multi-room comparison (100 clients spread across 5 rooms):**
+  ```bash
+  npm run test:load -- --clients=100 --rooms=5 --duration=2500
+  ```
+- **With MongoDB persistence enabled:**
+  ```bash
+  npm run test:load -- --clients=10,25,50,100 --memory=on
+  ```
+- **Against an external/staging server** *(note: server-side `CPU %`, `RSS MB`, and `EL p95` are reported as `n/a` when targeting `--url`)*:
+  ```bash
+  npm run test:load -- --url=http://localhost:3000 --clients=10,25,50
+  ```
+
+---
+
+## 4. Metric Definitions
+
+- **`Join p95`**: 95th percentile time from socket creation until both Socket.IO connection and `boardSessionInfo` are received after `clientConnectionEvent`.
+- **`In/s` & `Out/s`**: Inbound `externalMouseEvent` rate from drawers (`In/s`) and total outbound `externalMouseEvent` deliveries across all peer sockets (`Out/s`). For a single room of `N` clients, each inbound event fans out to `N - 1` receivers.
+- **`Deliv %`**: `(receivedBroadcasts / expectedBroadcasts) * 100`. Should stay at `100%`.
+- **`Lat p50 / p95 / max`**: End-to-end delivery latency from sender `socket.emit` to receiver `externalMouseEvent` handler (measured with monotonic `performance.now()` in the same local process).
+- **`CPU %`**: Server process CPU utilization (`(user + system) / wallTime * 100`). Because Node.js runs JavaScript on a single thread, **`~100%` means 1 vCPU core is fully saturated**.
+- **`RSS MB`**: Server process Resident Set Size in megabytes at the end of the drawing phase.
+- **`EL p95`**: 95th percentile Node.js event-loop delay (`monitorEventLoopDelay` with 10 ms resolution). Values spiking into hundreds/thousands of milliseconds indicate the server event loop is blocked and unable to keep up with incoming frames or HTTP requests.
+
+---
+
+## 5. Baseline Results (Unmodified Server)
+
+Recorded on **2026-12-02** before any server or protocol optimizations.
+
+### Test Environment
+
+- **Hardware:** Apple M1 (8 cores), 16 GB RAM
+- **OS / Runtime:** macOS, Node.js `v20.12.0`
+- **Server mode:** `TRAZOS_MEMORY_ENABLED=false` (MongoDB disabled; measures pure Node.js + Socket.IO cost before adding database I/O and WiredTiger RAM overhead)
+- **Workload:** `drawerRatio=0.3`, `rate=30/s` per drawer, `httpPollIntervalMs=1000`
+
+### A. Single-Room Scaling (`10 -> 25 -> 50 -> 100` clients)
+
+Command:
+```bash
+npm run test:load -- --clients=10,25,50,100 --duration=2500
+```
+
+| Clients | Rooms | Drawers | Join p95 | In/s | Out/s | Deliv % | Lat p50 | Lat p95 | Lat max | CPU % | RSS MB | EL p95 | Errors |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 1 | 3 | 44.72ms | 87.1 | 784.0 | 100% | 1.55ms | 4.69ms | 20.99ms | 7.4% | 77.47 | 11.31ms | 0 |
+| 25 | 1 | 8 | 58.54ms | 231.3 | 5,550.7 | 100% | 4.57ms | 8.17ms | 28.12ms | 14.5% | 100.58 | 12.65ms | 0 |
+| 50 | 1 | 15 | 161.76ms | 439.4 | 21,532.5 | 100% | 6.48ms | 11.77ms | 20.82ms | 30.1% | 106.63 | 13.00ms | 0 |
+| **100** | **1** | **30** | **385.19ms** | **908.1** | **89,905.7** | **100%** | **501.01ms** | **1,686.95ms** | **1,913.38ms** | **99.7%** | **111.02** | **1,776.29ms** | **0** |
+
+### B. Single-Room vs. Multi-Room at 100 Clients
+
+Command:
+```bash
+npm run test:load -- --clients=100 --rooms=5 --duration=2500
+```
+
+| Clients | Rooms | Drawers | Join p95 | In/s | Out/s | Deliv % | Lat p50 | Lat p95 | Lat max | CPU % | RSS MB | EL p95 | Errors |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1 | 30 | 385.19ms | 908.1 | 89,905.7 | 100% | 501.01ms | 1,686.95ms | 1,913.38ms | 99.7% | 111.02 | 1,776.29ms | 0 |
+| 100 | 5 | 30 | 267.80ms | 877.9 | 16,679.9 | 100% | 5.91ms | 10.81ms | 20.07ms | 29.7% | 108.58 | 13.21ms | 0 |
+
+### C. Fast CI Suite (`npm test`)
+
+Running `node --test` (`5, 15, 30` clients, `duration=900ms`) completed 19/19 subtests in ~6.1s:
+
+- `5` clients: `190.2` out/s, `lat p50/p95 = 1.28 / 2.37 ms`, `CPU = 2.8%`, `RSS = 79.27 MB`, `EL p95 = 11.11 ms`
+- `15` clients: `1,691.4` out/s, `lat p50/p95 = 2.37 / 4.12 ms`, `CPU = 8.6%`, `RSS = 82.52 MB`, `EL p95 = 11.33 ms`
+- `30` clients: `6,309.6` out/s, `lat p50/p95 = 5.74 / 10.63 ms`, `CPU = 11.9%`, `RSS = 93.11 MB`, `EL p95 = 11.31 ms`
+
+---
+
+## 6. Key Findings from the Baseline
+
+1. **Quadratic broadcast saturation at 100 users in one room:**
+   Going from 50 to 100 clients in a single room multiplies outbound messages by ~4.2x (`21.5k/s` to `89.9k/s`). At `89.9k/s`, the single Node.js event loop hits **99.7% CPU** and stalls for **1.78s (p95)** even on an Apple M1 with MongoDB turned off.
+2. **Room partitioning drops CPU by >3x:**
+   Splitting those same 100 clients across 5 rooms reduces outbound fan-out from `89.9k/s` to `16.7k/s`, bringing CPU down from **99.7% to 29.7%** and p95 latency from **1,687 ms to 10.8 ms**.
+3. **Production impact on 1 vCPU / 2 GB RAM with MongoDB enabled:**
+   On a smaller cloud vCPU with `TRAZOS_MEMORY_ENABLED=true`, Socket.IO's `connectionStateRecovery` 2-minute packet buffer, per-mousemove MongoDB `insertOne` writes, unbounded `previousLines` queries, and 100 ms admin `$facet` aggregations stack on top of this Socket.IO fan-out bottleneck.
+4. **Target optimization benchmarks:**
+   Use `npm run test:load -- --clients=10,25,50,100` (and `--memory=on` where MongoDB is available) after each optimization pass—such as batching `DRAGGED` frames, disabling `connectionStateRecovery`, batching/summarizing MongoDB persistence, and debouncing presence—to verify reductions in `Out/s`, `CPU %`, `EL p95`, and `Lat p95`.

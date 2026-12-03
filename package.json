@@ -10,6 +10,7 @@
 		"build": "vite build",
 		"preview": "vite preview",
 		"test": "node --test",
+		"test:load": "node ./server/load-benchmark.js",
 		"lint": "eslint .",
 		"admin:user": "node scripts/create-admin-user.js",
 		"prepare": "npm run smui-theme-light && npm run smui-theme-dark",
