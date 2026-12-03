@@ -30,14 +30,25 @@
     import { clientConnect, deleteLayer as emitDeleteLayer, id, socket } from '$lib/stores/socketStore';
     import { loadCanvasUsername } from '$lib/stores/usernameStore';
     import { languageStore } from '$lib/stores/languageStore';
+    import { createDragBatcher } from '$lib/utils/dragBatcher';
 
     const REPLAY_SPEED_MULTIPLIER = 2;
     const REPLAY_MAX_GAP_MS = 120;
     const REPLAY_MAX_EVENTS_PER_FRAME = 80;
+    const DRAG_BATCH_INTERVAL_MS = 33;
+    const DRAG_BATCH_MAX_POINTS = 16;
 
     let _p5;
     let replayQueue = [];
     let replayStartAt = null;
+    const dragBatcher = createDragBatcher({
+        intervalMs: DRAG_BATCH_INTERVAL_MS,
+        maxPoints: DRAG_BATCH_MAX_POINTS,
+        emit: (payload) => {
+            debugSocketEvent('emit', payload);
+            $socket?.emit('externalMouseEvent', payload);
+        }
+    });
     const otherGestures = [
         new MultiMap(),
         new MultiMap(),
@@ -124,6 +135,7 @@
         const storedUsername = loadCanvasUsername();
         clientConnect(storedUsername);
         $socket?.on('externalMouseEvent', externalMouseEvent);
+        $socket?.on('externalMouseBatch', externalMouseBatch);
         $socket?.on('deleteEvent', deleteHandler);
         $socket?.on('previousLines', async function(lines) {
             replayQueue = buildReplayQueue(lines);
@@ -139,6 +151,7 @@
     });
 
     onDestroy(() => {
+        dragBatcher.clear();
         window.removeEventListener('keydown', handleKeyDown);
         boardActions.set({ closeJoinedStroke: null, deleteLayer: null });
         $p?.remove();
@@ -254,6 +267,29 @@
         return null;
     }
 
+    function externalMouseBatch(events) {
+        if (!Array.isArray(events)) return;
+        for (let i = 0; i < events.length; i++) {
+            const item = events[i];
+            if (!item || item.id === $id) continue;
+            externalMouseEvent(item);
+        }
+    }
+
+    function appendRemoteDragPoint(trazo, x, y, tRaw, nowMs) {
+        const prev = trazo.toques[trazo.toques.length - 1];
+        const tRel = Number.isFinite(tRaw) ? tRaw : Math.max(0, nowMs - trazo.tiempoComienzo);
+        const toque = crearToque(
+            x,
+            y,
+            prev ? prev.x : x,
+            prev ? prev.y : y,
+            tRel,
+            false
+        );
+        trazo.agregarUnToque(toque);
+    }
+
     function externalMouseEvent(data) {
         if (!_p5 || !data) return;
         debugSocketEvent('receive', data);
@@ -306,17 +342,21 @@
                 debugSocketEvent('ignore missing gesture for drag', data);
                 return;
             }
-            const prev = trazo.toques[trazo.toques.length - 1];
-            const tRel = Number.isFinite(data.t) ? data.t : Math.max(0, nowMs - trazo.tiempoComienzo);
-            const toque = crearToque(
-                data.x,
-                data.y,
-                prev ? prev.x : data.x,
-                prev ? prev.y : data.y,
-                tRel,
-                false
-            );
-            trazo.agregarUnToque(toque);
+            appendRemoteDragPoint(trazo, data.x, data.y, data.t, nowMs);
+            return;
+        }
+
+        if (data.e === 'DRAGGED_BATCH') {
+            const trazo = findOpenRemoteTrazo(layer, gestureKey);
+            if (!trazo || !Array.isArray(data.points)) {
+                debugSocketEvent('ignore missing gesture for drag batch', data);
+                return;
+            }
+            for (let i = 0; i < data.points.length; i++) {
+                const pt = data.points[i];
+                if (!Array.isArray(pt) || pt.length < 2) continue;
+                appendRemoteDragPoint(trazo, pt[0], pt[1], pt[2], nowMs);
+            }
             return;
         }
 
@@ -361,6 +401,7 @@
     }
 
     function deleteLocalAndEmitLayer(layerIdx) {
+        dragBatcher.flush();
         const nowMs = _p5 ? _p5.millis() : 0;
         if ($currentGesture && $currentGesture.capa === layerIdx) {
             closeJoinedStroke();
@@ -458,6 +499,7 @@
     }
 
     function closeJoinedStroke() {
+        dragBatcher.flush();
         const trazo = $currentGesture;
         if (!trazo) {
             canvasParams.update((params) => ({ ...params, joiningActive: false }));
@@ -483,6 +525,7 @@
         if ($openModals > 0) return;
         if (!isCanvasInteractionTarget(event)) return;
 
+        dragBatcher.flush();
         const nowMs = p5.millis();
         if (!$currentGesture) {
             $currentGesture = new Trazo({
@@ -535,20 +578,14 @@
         const toque = crearToque(p5.mouseX, p5.mouseY, p5.pmouseX, p5.pmouseY, tRel, false);
         $currentGesture.agregarUnToque(toque);
 
-        const movement = {
-            e: 'DRAGGED',
+        dragBatcher.push({
             x: p5.mouseX,
             y: p5.mouseY,
             t: tRel,
-            color: $canvasParams.color,
-            scale: $canvasParams.scale,
-            brush_id: $canvasParams.brushId,
             layer: $currentGesture.capa,
-            gesture_id: $currentGesture.gestureId,
+            gestureId: $currentGesture.gestureId,
             id: $id
-        };
-        debugSocketEvent('emit', movement);
-        $socket?.emit('externalMouseEvent', movement);
+        });
 
         return false;
     }
@@ -557,6 +594,7 @@
         if ($openModals > 0) return;
         if (!$currentGesture) return;
 
+        dragBatcher.flush();
         const nowMs = p5.millis();
         const tRel = Math.max(0, Math.round(nowMs - $currentGesture.tiempoComienzo));
         const toque = crearToque(p5.mouseX, p5.mouseY, p5.pmouseX, p5.pmouseY, tRel, false);

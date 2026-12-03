@@ -103,8 +103,18 @@ test('server isolates rooms, updates /api/boards/active, and cleans up on discon
         roomAReceiver.on('externalMouseEvent', () => {
             roomAReceived++
         })
+        roomAReceiver.on('externalMouseBatch', (events) => {
+            if (Array.isArray(events)) {
+                roomAReceived += events.filter((ev) => ev?.id !== 2).length
+            }
+        })
         roomBReceiver.on('externalMouseEvent', () => {
             roomBReceived++
+        })
+        roomBReceiver.on('externalMouseBatch', (events) => {
+            if (Array.isArray(events)) {
+                roomBReceived += events.filter((ev) => ev?.id !== 3).length
+            }
         })
 
         roomASender.emit('externalMouseEvent', {

@@ -10,6 +10,7 @@ function parseArgs(argv) {
         settleMs: 800,
         memoryEnabled: false,
         httpPollIntervalMs: 1000,
+        clientBatch: true,
         url: '',
         json: false
     }
@@ -17,6 +18,10 @@ function parseArgs(argv) {
     for (const arg of argv) {
         if (arg === '--json') {
             options.json = true
+        } else if (arg === '--client-batch=off') {
+            options.clientBatch = false
+        } else if (arg === '--client-batch=on') {
+            options.clientBatch = true
         } else if (arg.startsWith('--clients=')) {
             options.clients = arg.slice('--clients='.length)
                 .split(',')
@@ -64,6 +69,7 @@ Options:
   --duration=3500          Drawing phase duration per tier in ms (default: 3500)
   --settle=800             Post-draw settle window in ms (default: 800)
   --memory=off|on          Enable MongoDB persistence on spawned server (default: off)
+  --client-batch=on|off    Coalesce DRAGGED points into DRAGGED_BATCH on clients (default: on)
   --http-poll=1000         Poll /api/boards/active every N ms, 0 disables (default: 1000)
   --url=http://...         Benchmark an already-running server instead of spawning locally
   --json                   Print raw JSON results instead of formatted table
@@ -78,6 +84,7 @@ function formatTable(results) {
         'Join p95',
         'In/s',
         'Out/s',
+        'OutPkt/s',
         'Deliv %',
         'Lat p50',
         'Lat p95',
@@ -95,6 +102,7 @@ function formatTable(results) {
         `${r.timing.joinMs.p95}ms`,
         String(r.throughput.inboundEventsPerSec),
         String(r.throughput.outboundBroadcastsPerSec),
+        String(r.throughput.outboundPacketsPerSec),
         `${r.throughput.deliveryPercent}%`,
         `${r.timing.broadcastLatencyMs.p50}ms`,
         `${r.timing.broadcastLatencyMs.p95}ms`,
@@ -142,12 +150,14 @@ async function main() {
                 durationMs: options.durationMs,
                 settleMs: options.settleMs,
                 httpPollIntervalMs: options.httpPollIntervalMs,
+                clientBatch: options.clientBatch,
                 server
             })
             results.push(result)
             if (!options.json) {
                 console.log(
-                    `  [${clientCount} clients] out=${result.throughput.outboundBroadcastsPerSec}/s, ` +
+                    `  [${clientCount} clients] outPts=${result.throughput.outboundBroadcastsPerSec}/s, ` +
+                    `outPkts=${result.throughput.outboundPacketsPerSec}/s, ` +
                     `delivery=${result.throughput.deliveryPercent}%, ` +
                     `lat p50/p95=${result.timing.broadcastLatencyMs.p50}/${result.timing.broadcastLatencyMs.p95}ms` +
                     (result.serverMetrics

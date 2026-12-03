@@ -4,6 +4,7 @@ import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { io } from 'socket.io-client'
+import { createDragBatcher } from '../src/lib/utils/dragBatcher.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const serverEntryPath = path.join(__dirname, 'index.js')
@@ -183,6 +184,9 @@ export async function runClientLoadScenario({
     connectTimeoutMs = 15000,
     settleMs = 600,
     httpPollIntervalMs = 0,
+    clientBatch = true,
+    dragBatchIntervalMs = 33,
+    dragBatchMaxPoints = 16,
     server = null
 } = {}) {
     const clients = []
@@ -196,7 +200,9 @@ export async function runClientLoadScenario({
 
     let expectedBroadcasts = 0
     let receivedBroadcasts = 0
+    let outboundPackets = 0
     let emittedEvents = 0
+    let inboundPackets = 0
     let presenceEvents = 0
     let connectionsEvents = 0
     let httpErrors = 0
@@ -266,12 +272,39 @@ export async function runClientLoadScenario({
             connectionsEvents++
         })
 
-        socket.on('externalMouseEvent', (data) => {
+        function recordIncomingDrawingEvent(data) {
+            if (!data || data.id === trazosId) return
+            if (data.e === 'DRAGGED_BATCH' && Array.isArray(data.points)) {
+                for (let i = 0; i < data.points.length; i++) {
+                    const pt = data.points[i]
+                    receivedBroadcasts++
+                    if (!Array.isArray(pt) || pt.length < 3 || !data.gesture_id) continue
+                    const sentAt = sentTimestamps.get(`${data.gesture_id}:${pt[2]}`)
+                    if (sentAt !== undefined) {
+                        broadcastLatenciesMs.push(performance.now() - sentAt)
+                    }
+                }
+                return
+            }
+
             receivedBroadcasts++
-            if (!data || !data.gesture_id || data.t == null) return
+            if (!data.gesture_id || data.t == null) return
             const sentAt = sentTimestamps.get(`${data.gesture_id}:${data.t}`)
             if (sentAt !== undefined) {
                 broadcastLatenciesMs.push(performance.now() - sentAt)
+            }
+        }
+
+        socket.on('externalMouseEvent', (data) => {
+            outboundPackets++
+            recordIncomingDrawingEvent(data)
+        })
+
+        socket.on('externalMouseBatch', (events) => {
+            outboundPackets++
+            if (!Array.isArray(events)) return
+            for (let i = 0; i < events.length; i++) {
+                recordIncomingDrawingEvent(events[i])
             }
         })
 
@@ -333,65 +366,94 @@ export async function runClientLoadScenario({
 
         await Promise.all(drawerClients.map(async (drawer, drawerIdx) => {
             const peersInRoom = (roomSizes.get(drawer.roomId) || 1) - 1
+            const dragBatcher = clientBatch
+                ? createDragBatcher({
+                    intervalMs: dragBatchIntervalMs,
+                    maxPoints: dragBatchMaxPoints,
+                    emit: (payload) => {
+                        inboundPackets++
+                        drawer.socket.emit('externalMouseEvent', payload)
+                    }
+                })
+                : null
+
             let strokeCounter = 0
             let pointIndex = 0
             let gestureId = `g_${drawerIdx}_${strokeCounter}`
 
-            while (performance.now() - drawStart < durationMs) {
-                const isFirst = pointIndex === 0
-                const isLast = pointIndex === strokePoints - 1
-                const eventType = isFirst ? 'PRESS' : (isLast ? 'RELEASED' : 'DRAGGED')
-                const tVal = strokeCounter * 10000 + pointIndex
-                const x = Math.round((pointIndex * 17 + drawerIdx * 23) % 1200)
-                const y = Math.round((pointIndex * 13 + strokeCounter * 19) % 800)
+            try {
+                while (performance.now() - drawStart < durationMs) {
+                    const isFirst = pointIndex === 0
+                    const isLast = pointIndex === strokePoints - 1
+                    const eventType = isFirst ? 'PRESS' : (isLast ? 'RELEASED' : 'DRAGGED')
+                    const tVal = strokeCounter * 10000 + pointIndex
+                    const x = Math.round((pointIndex * 17 + drawerIdx * 23) % 1200)
+                    const y = Math.round((pointIndex * 13 + strokeCounter * 19) % 800)
 
-                const payload = eventType === 'DRAGGED'
-                    ? {
-                        e: 'DRAGGED',
-                        x,
-                        y,
-                        t: tVal,
-                        color: [175, 0, 255],
-                        scale: 1,
-                        brush_id: 'andiamo',
-                        layer: 0,
-                        gesture_id: gestureId,
-                        id: drawer.trazosId
+                    sentTimestamps.set(`${gestureId}:${tVal}`, performance.now())
+                    expectedBroadcasts += peersInRoom
+                    emittedEvents++
+
+                    if (eventType === 'DRAGGED' && dragBatcher) {
+                        dragBatcher.push({
+                            x,
+                            y,
+                            t: tVal,
+                            layer: 0,
+                            gestureId,
+                            id: drawer.trazosId
+                        })
+                    } else {
+                        if (dragBatcher) dragBatcher.flush()
+                        const payload = eventType === 'DRAGGED'
+                            ? {
+                                e: 'DRAGGED',
+                                x,
+                                y,
+                                t: tVal,
+                                color: [175, 0, 255],
+                                scale: 1,
+                                brush_id: 'andiamo',
+                                layer: 0,
+                                gesture_id: gestureId,
+                                id: drawer.trazosId
+                            }
+                            : {
+                                e: eventType,
+                                x,
+                                y,
+                                t: tVal,
+                                color: [175, 0, 255],
+                                alpha: 255,
+                                stroke_weight: 1,
+                                scale: 1,
+                                brush_id: 'andiamo',
+                                layer: 0,
+                                fixed: false,
+                                looping: true,
+                                single_shot: false,
+                                erase_duration: 2000,
+                                joining: false,
+                                gesture_id: gestureId,
+                                id: drawer.trazosId
+                            }
+
+                        inboundPackets++
+                        drawer.socket.emit('externalMouseEvent', payload)
                     }
-                    : {
-                        e: eventType,
-                        x,
-                        y,
-                        t: tVal,
-                        color: [175, 0, 255],
-                        alpha: 255,
-                        stroke_weight: 1,
-                        scale: 1,
-                        brush_id: 'andiamo',
-                        layer: 0,
-                        fixed: false,
-                        looping: true,
-                        single_shot: false,
-                        erase_duration: 2000,
-                        joining: false,
-                        gesture_id: gestureId,
-                        id: drawer.trazosId
+
+                    if (isLast) {
+                        strokeCounter++
+                        pointIndex = 0
+                        gestureId = `g_${drawerIdx}_${strokeCounter}`
+                    } else {
+                        pointIndex++
                     }
 
-                sentTimestamps.set(`${gestureId}:${tVal}`, performance.now())
-                expectedBroadcasts += peersInRoom
-                emittedEvents++
-                drawer.socket.emit('externalMouseEvent', payload)
-
-                if (isLast) {
-                    strokeCounter++
-                    pointIndex = 0
-                    gestureId = `g_${drawerIdx}_${strokeCounter}`
-                } else {
-                    pointIndex++
+                    await sleep(intervalMs)
                 }
-
-                await sleep(intervalMs)
+            } finally {
+                if (dragBatcher) dragBatcher.flush()
             }
         }))
 
@@ -409,7 +471,8 @@ export async function runClientLoadScenario({
                 roomCount,
                 drawerCount,
                 eventsPerSecondPerDrawer,
-                durationMs
+                durationMs,
+                clientBatch
             },
             timing: {
                 drawElapsedMs: Number(drawElapsedMs.toFixed(1)),
@@ -420,11 +483,15 @@ export async function runClientLoadScenario({
             },
             throughput: {
                 emittedEvents,
+                inboundPackets,
                 expectedBroadcasts,
                 receivedBroadcasts,
+                outboundPackets,
                 deliveryPercent: deliveryRatio,
                 inboundEventsPerSec: Number((emittedEvents / (drawElapsedMs / 1000)).toFixed(1)),
+                inboundPacketsPerSec: Number((inboundPackets / (drawElapsedMs / 1000)).toFixed(1)),
                 outboundBroadcastsPerSec: Number((receivedBroadcasts / (drawElapsedMs / 1000)).toFixed(1)),
+                outboundPacketsPerSec: Number((outboundPackets / (drawElapsedMs / 1000)).toFixed(1)),
                 presenceEvents,
                 connectionsEvents
             },

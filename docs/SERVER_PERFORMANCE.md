@@ -77,6 +77,7 @@ By default, this runs tiers `[10, 25, 50, 100]` in a single room with 30% of cli
 | `--duration=3500` | `3500` | Active drawing phase duration per tier in milliseconds. |
 | `--settle=800` | `800` | Post-draw wait window in milliseconds to receive in-flight broadcasts. |
 | `--memory=off\|on` | `off` | Enables MongoDB persistence (`TRAZOS_MEMORY_ENABLED=true`) on the spawned server. |
+| `--client-batch=on\|off` | `on` | Coalesces `DRAGGED` points into `DRAGGED_BATCH` on simulated clients (matching `TrazosCanvas.svelte`). |
 | `--http-poll=1000` | `1000` | Polls `GET /api/boards/active` every `N` ms (`0` disables polling). |
 | `--url=http://...` | *(local)* | Benchmarks an already-running server instead of spawning a local child process. |
 | `--json` | `false` | Outputs full JSON metrics instead of the formatted summary table. |
@@ -105,7 +106,7 @@ By default, this runs tiers `[10, 25, 50, 100]` in a single room with 30% of cli
 ## 4. Metric Definitions
 
 - **`Join p95`**: 95th percentile time from socket creation until both Socket.IO connection and `boardSessionInfo` are received after `clientConnectionEvent`.
-- **`In/s` & `Out/s`**: Inbound `externalMouseEvent` rate from drawers (`In/s`) and total outbound `externalMouseEvent` deliveries across all peer sockets (`Out/s`). For a single room of `N` clients, each inbound event fans out to `N - 1` receivers.
+- **`In/s`, `Out/s`, & `OutPkt/s`**: Inbound drawing point rate from drawers (`In/s`), total outbound logical point deliveries across all peer sockets (`Out/s`), and actual outbound Socket.IO packet rate (`OutPkt/s`, which drops below `Out/s` when room broadcast batching and `DRAGGED_BATCH` are active). For a single room of `N` clients, each logical point fans out to `N - 1` receivers.
 - **`Deliv %`**: `(receivedBroadcasts / expectedBroadcasts) * 100`. Should stay at `100%`.
 - **`Lat p50 / p95 / max`**: End-to-end delivery latency from sender `socket.emit` to receiver `externalMouseEvent` handler (measured with monotonic `performance.now()` in the same local process).
 - **`CPU %`**: Server process CPU utilization (`(user + system) / wallTime * 100`). Because Node.js runs JavaScript on a single thread, **`~100%` means 1 vCPU core is fully saturated**.
@@ -170,4 +171,29 @@ Running `node --test` (`5, 15, 30` clients, `duration=900ms`) completed 19/19 su
 3. **Production impact on 1 vCPU / 2 GB RAM with MongoDB enabled:**
    On a smaller cloud vCPU with `TRAZOS_MEMORY_ENABLED=true`, Socket.IO's `connectionStateRecovery` 2-minute packet buffer, per-mousemove MongoDB `insertOne` writes, unbounded `previousLines` queries, and 100 ms admin `$facet` aggregations stack on top of this Socket.IO fan-out bottleneck.
 4. **Target optimization benchmarks:**
-   Use `npm run test:load -- --clients=10,25,50,100` (and `--memory=on` where MongoDB is available) after each optimization pass—such as batching `DRAGGED` frames, disabling `connectionStateRecovery`, batching/summarizing MongoDB persistence, and debouncing presence—to verify reductions in `Out/s`, `CPU %`, `EL p95`, and `Lat p95`.
+   Use `npm run test:load -- --clients=10,25,50,100` (and `--memory=on` where MongoDB is available) after each optimization pass—such as batching `DRAGGED` frames, disabling `connectionStateRecovery`, batching/summarizing MongoDB persistence, and debouncing presence—to verify reductions in `OutPkt/s`, `CPU %`, `EL p95`, and `Lat p95`.
+
+---
+
+## 7. Optimization Pass #1: Client `DRAGGED_BATCH` + Server Room Broadcast Coalescing
+
+Implemented via [`src/lib/utils/dragBatcher.js`](../src/lib/utils/dragBatcher.js), [`src/lib/components/canvas/TrazosCanvas.svelte`](../src/lib/components/canvas/TrazosCanvas.svelte), [`server/broadcast-batcher.js`](../server/broadcast-batcher.js), and [`server/index.js`](../server/index.js) (`TRAZOS_BROADCAST_BATCH_MS=25`, `TRAZOS_BROADCAST_BATCH_MAX=200`). See [`BROADCAST_BATCHING.md`](./BROADCAST_BATCHING.md) for architecture and implementation details.
+
+Command:
+```bash
+npm run test:load -- --clients=10,25,50,100 --duration=2500
+```
+
+| Clients | Rooms | Drawers | Join p95 | In/s | Out/s | OutPkt/s | Deliv % | Lat p50 | Lat p95 | Lat max | CPU % | RSS MB | EL p95 | Errors |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 1 | 3 | 49.22ms | 87.6 | 788.2 | 275.9 | 100% | 61.29ms | 63.43ms | 64.90ms | 5.3% | 83.55 | 11.48ms | 0 |
+| 25 | 1 | 8 | 58.31ms | 236.0 | 5,665.2 | 697.8 | 100% | 60.24ms | 63.36ms | 66.35ms | 7.3% | 86.92 | 11.59ms | 0 |
+| 50 | 1 | 15 | 160.47ms | 438.8 | 21,500.6 | 1,383.6 | 100% | 60.45ms | 64.46ms | 87.65ms | 10.9% | 98.98 | 12.35ms | 0 |
+| **100** | **1** | **30** | **391.38ms** | **883.8** | **87,499.6** | **2,786.9** | **100%** | **59.56ms** | **65.80ms** | **75.47ms** | **13.6%** | **109.42** | **12.39ms** | **0** |
+
+At **100 clients in 1 room**:
+- Outbound Socket.IO packets/sec dropped **32x** (`89,905.7` → `2,786.9` pkt/s).
+- Server CPU dropped **7.3x** (`99.7%` → `13.6%`).
+- Event-loop lag p95 dropped **143x** (`1,776.29 ms` → `12.39 ms`).
+- Broadcast latency p95 dropped **25x** (`1,686.95 ms` → `65.80 ms`).
+

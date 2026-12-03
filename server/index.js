@@ -11,6 +11,7 @@ import { MongoClient } from 'mongodb'
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { cleanupOldGifFiles, saveGifDataUrl } from './gif-utils.js'
+import { createRoomBroadcastBatcher } from './broadcast-batcher.js'
 
 const scrypt = promisify(scryptCallback)
 
@@ -21,6 +22,8 @@ const dbName = process.env.MONGO_DB_NAME || 'mongo_trazos'
 const linesCollectionName = process.env.MONGO_LINES_COLLECTION || 'lines'
 const memoryTtlSeconds = Math.max(1, parseNumber(process.env.TRAZOS_MEMORY_TTL_SECONDS, 3 * 60 * 60))
 const replayLimit = Math.max(0, parseNumber(process.env.TRAZOS_MEMORY_REPLAY_LIMIT, 0))
+const broadcastBatchMs = Math.max(0, parseNumber(process.env.TRAZOS_BROADCAST_BATCH_MS, 25))
+const broadcastBatchMaxSize = Math.max(1, parseNumber(process.env.TRAZOS_BROADCAST_BATCH_MAX, 200))
 const adminSessionTtlSeconds = Number(process.env.ADMIN_SESSION_TTL_SECONDS || 86400)
 const adminCookieName = 'trazos_admin_session'
 const autoEraseDefaultMaxTrazos = 500
@@ -43,6 +46,11 @@ const io = new Server(server, {
         maxDisconnectionDuration: 2 * 60 * 1000,
         skipMiddlewares: true,
     }
+})
+const broadcastBatcher = createRoomBroadcastBatcher({
+    io,
+    intervalMs: broadcastBatchMs,
+    maxBatchSize: broadcastBatchMaxSize
 })
 
 let db = null
@@ -382,8 +390,10 @@ function handleBoardConnection(socket) {
         board.lastEventAt = now
         user.lastEventAt = now
 
-        socket.broadcast.to(roomId).emit('externalMouseEvent', data)
-        debugSocketEvent('broadcast', roomId, clientId, data)
+        const broadcastQueued = broadcastBatcher.enqueue(socket, board, data)
+        if (broadcastQueued) {
+            debugSocketEvent('broadcast', roomId, clientId, data)
+        }
 
         if (memoryReady()) {
             try {
@@ -404,11 +414,15 @@ function handleBoardConnection(socket) {
             }
         }
 
-        user.rawEvents++
+        const pointCount = event === 'DRAGGED_BATCH' && Array.isArray(data?.points)
+            ? data.points.length
+            : 1
+        user.rawEvents += pointCount
         scheduleAdminState()
     })
 
     socket.on('deleteEvent', async function(data) {
+        broadcastBatcher.flush(board)
         socket.broadcast.to(roomId).emit('deleteEvent', data)
 
         if (memoryReady()) {
@@ -436,6 +450,11 @@ function handleBoardConnection(socket) {
         }
 
         const disconnectedTrazosId = user.trazosId
+        if (board.sockets.size > 1) {
+            broadcastBatcher.flush(board)
+        } else {
+            broadcastBatcher.clear(board)
+        }
         eraseDisconnectedUserTrazos(board, disconnectedTrazosId).catch((error) => {
             console.error('Failed to erase disconnected user trazos:', error)
         })
@@ -444,6 +463,7 @@ function handleBoardConnection(socket) {
         board.lastActiveAt = new Date()
         emitBoardPresence(board)
         if (board.sockets.size < 1) {
+            broadcastBatcher.clear(board)
             if (memoryReady()) {
                 db.collection(linesCollectionName).deleteMany({ board: roomId })
             }
@@ -468,6 +488,8 @@ function ensureBoard(boardId, isPrivate = false) {
             lastEventAt: null,
             sockets: new Map(),
             activeStrokes: new Map(),
+            pendingBroadcasts: [],
+            broadcastTimer: null,
             chatUsernames: [],
             features: defaultBoardFeatures()
         })
@@ -767,10 +789,11 @@ async function emitAdminStateTo(socket) {
 
 async function eraseBoard(board) {
     if (!db) throw new Error('mongo_unavailable')
+    const boardState = boards.get(board)
+    if (boardState) broadcastBatcher.clear(boardState)
     const pairs = await getAffectedPairs({ board })
     const result = await db.collection(linesCollectionName).deleteMany({ board })
     emitDeletePairs(board, pairs)
-    const boardState = boards.get(board)
     if (boardState) boardState.activeStrokes.clear()
     scheduleAdminState()
     return result.deletedCount
