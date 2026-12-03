@@ -41,6 +41,7 @@
     let _p5;
     let replayQueue = [];
     let replayStartAt = null;
+    let lastSeenSeq = null;
     const dragBatcher = createDragBatcher({
         intervalMs: DRAG_BATCH_INTERVAL_MS,
         maxPoints: DRAG_BATCH_MAX_POINTS,
@@ -131,16 +132,78 @@
         }
     }
 
-    onMount(() => {
+    function updateLastSeenSeq(seq) {
+        if (!Number.isInteger(seq) || seq < 0) return;
+        if (lastSeenSeq === null || seq > lastSeenSeq) {
+            lastSeenSeq = seq;
+        }
+    }
+
+    function clearRemoteBoardState() {
+        for (let i = 0; i < otherGestures.length; i++) {
+            otherGestures[i] = new MultiMap();
+        }
+    }
+
+    function handleSocketConnect() {
         const storedUsername = loadCanvasUsername();
-        clientConnect(storedUsername);
+        clientConnect(storedUsername, { sinceSeq: lastSeenSeq });
+    }
+
+    function handleBoardSessionInfo(data) {
+        if (lastSeenSeq === null && data?.currentSeq === 0) {
+            updateLastSeenSeq(0);
+        }
+    }
+
+    function handlePreviousLines(payload) {
+        const isLegacyArray = Array.isArray(payload);
+        const mode = isLegacyArray ? 'snapshot' : (payload?.mode || 'snapshot');
+        const lines = isLegacyArray ? payload : (Array.isArray(payload?.lines) ? payload.lines : []);
+        const currentSeq = isLegacyArray ? null : payload?.currentSeq;
+
+        if (mode === 'snapshot') {
+            clearRemoteBoardState();
+            replayQueue = buildReplayQueue(lines);
+            replayStartAt = null;
+            if (Number.isInteger(currentSeq)) {
+                lastSeenSeq = currentSeq;
+            }
+            return;
+        }
+
+        const deltaItems = buildReplayQueue(lines);
+        if (deltaItems.length > 0) {
+            if (replayQueue.length === 0) {
+                replayQueue = deltaItems;
+                replayStartAt = null;
+            } else {
+                const tailAt = replayQueue[replayQueue.length - 1].at;
+                for (let i = 0; i < deltaItems.length; i++) {
+                    replayQueue.push({
+                        at: tailAt + deltaItems[i].at,
+                        kind: deltaItems[i].kind,
+                        data: deltaItems[i].data
+                    });
+                }
+            }
+        }
+        if (Number.isInteger(currentSeq)) {
+            updateLastSeenSeq(currentSeq);
+        }
+    }
+
+    onMount(() => {
+        $socket?.on('connect', handleSocketConnect);
+        $socket?.on('boardSessionInfo', handleBoardSessionInfo);
         $socket?.on('externalMouseEvent', externalMouseEvent);
         $socket?.on('externalMouseBatch', externalMouseBatch);
         $socket?.on('deleteEvent', deleteHandler);
-        $socket?.on('previousLines', async function(lines) {
-            replayQueue = buildReplayQueue(lines);
-            replayStartAt = null;
-        });
+        $socket?.on('previousLines', handlePreviousLines);
+
+        if ($socket?.connected) {
+            handleSocketConnect();
+        }
 
         boardActions.set({
             closeJoinedStroke,
@@ -152,6 +215,12 @@
 
     onDestroy(() => {
         dragBatcher.clear();
+        $socket?.off('connect', handleSocketConnect);
+        $socket?.off('boardSessionInfo', handleBoardSessionInfo);
+        $socket?.off('externalMouseEvent', externalMouseEvent);
+        $socket?.off('externalMouseBatch', externalMouseBatch);
+        $socket?.off('deleteEvent', deleteHandler);
+        $socket?.off('previousLines', handlePreviousLines);
         window.removeEventListener('keydown', handleKeyDown);
         boardActions.set({ closeJoinedStroke: null, deleteLayer: null });
         $p?.remove();
@@ -235,11 +304,23 @@
             }
             queue.push({
                 at: replayOffset,
+                kind: line.kind || 'draw',
                 data: line.data
             });
             if (currentTimestamp !== null) prevTimestamp = currentTimestamp;
         }
         return queue;
+    }
+
+    function hasLocalGesture(layer, gestureKey) {
+        if (!gestureKey) return false;
+        if ($currentGesture && $currentGesture.gestureId === gestureKey) return true;
+        const localLayer = $layers[layer];
+        if (!localLayer) return false;
+        for (let i = 0; i < localLayer.length; i++) {
+            if (localLayer[i].gestureId === gestureKey) return true;
+        }
+        return false;
     }
 
     function drainReplayQueue(p5) {
@@ -253,7 +334,15 @@
             processed < REPLAY_MAX_EVENTS_PER_FRAME
         ) {
             const item = replayQueue.shift();
-            externalMouseEvent(item.data);
+            if (item.kind === 'delete') {
+                deleteHandler(item.data);
+            } else if (item.data) {
+                const layer = Math.max(0, Math.min($layers.length - 1, normalizeLayer(item.data.layer)));
+                const gestureKey = item.data.gesture_id || item.data.id;
+                if (!(item.data.id === $id && hasLocalGesture(layer, gestureKey))) {
+                    externalMouseEvent(item.data);
+                }
+            }
             processed++;
         }
     }
@@ -271,7 +360,9 @@
         if (!Array.isArray(events)) return;
         for (let i = 0; i < events.length; i++) {
             const item = events[i];
-            if (!item || item.id === $id) continue;
+            if (!item) continue;
+            updateLastSeenSeq(item.seq);
+            if (item.id === $id) continue;
             externalMouseEvent(item);
         }
     }
@@ -292,6 +383,7 @@
 
     function externalMouseEvent(data) {
         if (!_p5 || !data) return;
+        updateLastSeenSeq(data.seq);
         debugSocketEvent('receive', data);
         const gestureKey = data.gesture_id || data.id;
         const layer = Math.max(0, Math.min($layers.length - 1, normalizeLayer(data.layer)));
@@ -416,6 +508,8 @@
     }
 
     function deleteHandler(data) {
+        if (!data) return;
+        updateLastSeenSeq(data.seq);
         const layer = Math.max(0, Math.min($layers.length - 1, normalizeLayer(data.layer)));
         const deleteId = data.id;
         const gestureId = data.gesture_id;

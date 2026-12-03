@@ -197,3 +197,22 @@ At **100 clients in 1 room**:
 - Event-loop lag p95 dropped **143x** (`1,776.29 ms` → `12.39 ms`).
 - Broadcast latency p95 dropped **25x** (`1,686.95 ms` → `65.80 ms`).
 
+---
+
+## 8. Optimization Pass #2: Explicit Board Replay (Removing `connectionStateRecovery`)
+
+Removed Socket.IO's 2-minute global `connectionStateRecovery` RAM buffer and replaced it with bounded per-room cursor replay and transport-drop grace handling via [`server/board-replay.js`](../server/board-replay.js), [`server/index.js`](../server/index.js), [`src/lib/stores/socketStore.js`](../src/lib/stores/socketStore.js), and [`src/lib/components/canvas/TrazosCanvas.svelte`](../src/lib/components/canvas/TrazosCanvas.svelte). See [`EXPLICIT_BOARD_REPLAY.md`](./EXPLICIT_BOARD_REPLAY.md) for details.
+
+Command:
+```bash
+npm run test:load -- --clients=10,25,50,100 --duration=2500
+```
+
+| Clients | Rooms | Drawers | Join p95 | In/s | Out/s | OutPkt/s | Deliv % | Lat p50 | Lat p95 | Lat max | CPU % | RSS MB | EL p95 | Errors |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 1 | 3 | 61.61ms | 88.1 | 792.9 | 277.8 | 100% | 61.19ms | 64.73ms | 69.25ms | 4.3% | 78.38 | 12.28ms | 0 |
+| 25 | 1 | 8 | 71.07ms | 235.4 | 5,650.1 | 695.9 | 100% | 60.42ms | 63.41ms | 67.11ms | 6.1% | 87.02 | 11.76ms | 0 |
+| 50 | 1 | 15 | 209.09ms | 444.4 | 21,775.4 | 1,382.6 | 100% | 59.97ms | 66.54ms | 75.55ms | 9.4% | 99.05 | 12.62ms | 0 |
+| **100** | **1** | **30** | **567.50ms** | **889.4** | **88,054.5** | **2,767.1** | **100%** | **60.50ms** | **65.57ms** | **72.03ms** | **10.9%** | **108.98** | **12.40ms** | **0** |
+
+

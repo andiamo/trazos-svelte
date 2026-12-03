@@ -67,12 +67,16 @@ export const initSocket = function(roomId, options = {}){
     socket.set(_io);
 };
 
-export const clientConnect = function(username = ''){
+export const clientConnect = function(username = '', options = {}){
+    if (!_io) return;
     var normalized = typeof username === 'string' ? username.trim() : '';
     var con = {
         id: _id,
         username: normalized
     };
+    if (Number.isInteger(options?.sinceSeq) && options.sinceSeq >= 0) {
+        con.sinceSeq = options.sinceSeq;
+    }
     _io.emit("clientConnectionEvent", con);
 };
 
