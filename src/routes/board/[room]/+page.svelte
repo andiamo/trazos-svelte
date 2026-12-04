@@ -3,7 +3,8 @@
     import { onDestroy, onMount } from 'svelte';
     import TrazosCanvas from '$lib/components/canvas/TrazosCanvas.svelte';
     import FloatingDrawingOptions from '$lib/components/canvas/DrawingOptions.svelte';
-    import {boardJoinEvent, boardReady, initSocket, joinedExistingBoard, onlineUsernames, onlineUsers} from '$lib/stores/socketStore';
+    import RoomFullDialog from '$lib/components/dialogs/RoomFullDialog.svelte';
+    import {boardFull, boardJoinEvent, boardReady, initSocket, joinedExistingBoard, onlineUsernames, onlineUsers} from '$lib/stores/socketStore';
     import { page } from '$app/stores';
     import Header from '$lib/components/Header.svelte';
     import { canvasUsername, loadCanvasUsername } from '$lib/stores/usernameStore';
@@ -32,7 +33,7 @@
         if (joinToastTimeout) clearTimeout(joinToastTimeout);
     });
 
-    $: forceUsernamePrompt = $boardReady && $joinedExistingBoard && !$canvasUsername;
+    $: forceUsernamePrompt = !$boardFull && $boardReady && $joinedExistingBoard && !$canvasUsername;
     $: onlineUsersLabel = $languageStore === 'es' ? 'en línea' : 'online';
     $: joinedMessage = $languageStore === 'es' ? 'se unió a la sala' : 'joined the board';
     $: onlineListTitle = $languageStore === 'es' ? 'Usuarios conectados' : 'Connected users';
@@ -108,6 +109,8 @@
     <TrazosCanvas></TrazosCanvas>
     
     <FloatingDrawingOptions></FloatingDrawingOptions>
+
+    <RoomFullDialog roomFullInfo={$boardFull}></RoomFullDialog>
 </div>
 
 

@@ -244,6 +244,17 @@ npm run test:load -- --clients=10,25,50,100 --duration=2500
 
 `Join p95` at 100 simultaneous clients dropped to **`326.00 ms`** (from `567.50–727.12 ms`), while drawing throughput remained steady at **`13.1%` CPU** and **`12.92 ms` EL p95**.
 
+---
+
+## 11. Optimization Pass #5: Single-Room Capacity Guardrail (`TRAZOS_ROOM_MAX_CLIENTS`)
+
+Implemented in [`server/index.js`](../server/index.js), [`src/lib/stores/socketStore.js`](../src/lib/stores/socketStore.js), [`src/lib/components/canvas/TrazosCanvas.svelte`](../src/lib/components/canvas/TrazosCanvas.svelte), [`src/lib/components/dialogs/RoomFullDialog.svelte`](../src/lib/components/dialogs/RoomFullDialog.svelte), and [`src/routes/board/[room]/+page.svelte`](../src/routes/board/[room]/+page.svelte):
+
+- **`TRAZOS_ROOM_MAX_CLIENTS`** (default `250`, set `0` to disable): When an incoming connection targets a room that already has `>= TRAZOS_ROOM_MAX_CLIENTS` sockets, the server emits `boardFull` (`{ roomId, maxClients, onlineUsers }`) and disconnects the socket without adding it to the room or broadcasting presence.
+- **Client handling:** `socketStore.js` sets `$boardFull` and disconnects cleanly (preventing reconnect loops), `TrazosCanvas.svelte` blocks local drawing/shortcuts, and `RoomFullDialog.svelte` displays a localized (`es`/`en`) modal informing the participant and offering actions to go back to the home page (`/`) or start a new board.
+- **Tests:** [`server/room-capacity.test.js`](../server/room-capacity.test.js) verifies rejection at capacity, room isolation, slot recovery on disconnect, and `TRAZOS_ROOM_MAX_CLIENTS=0` unlimited behavior.
+
+
 
 
 

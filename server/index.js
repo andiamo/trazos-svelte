@@ -34,6 +34,7 @@ const dbName = process.env.MONGO_DB_NAME || 'mongo_trazos'
 const linesCollectionName = process.env.MONGO_LINES_COLLECTION || 'lines'
 const memoryTtlSeconds = Math.max(1, parseNumber(process.env.TRAZOS_MEMORY_TTL_SECONDS, 3 * 60 * 60))
 const replayLimit = Math.max(0, parseNumber(process.env.TRAZOS_MEMORY_REPLAY_LIMIT, 2000))
+const roomMaxClients = Math.max(0, parseNumber(process.env.TRAZOS_ROOM_MAX_CLIENTS, 250))
 const mongoFlushMs = Math.max(0, parseNumber(process.env.TRAZOS_MONGO_FLUSH_MS, 250))
 const mongoBatchMax = Math.max(1, parseNumber(process.env.TRAZOS_MONGO_BATCH_MAX, 200))
 const adminStateIntervalMs = Math.max(100, parseNumber(process.env.TRAZOS_ADMIN_STATE_INTERVAL_MS, 500))
@@ -306,7 +307,24 @@ function handleBoardConnection(socket) {
     const roomId = String(socket.handshake.query?.room_id || 'default')
     const requestedPrivateBoard = parseBoolean(socket.handshake.query?.private, false)
     const clientId = socket.id
-    const boardExisted = boards.has(roomId)
+    const existingBoard = boards.get(roomId)
+
+    if (roomMaxClients > 0 && existingBoard && existingBoard.sockets.size >= roomMaxClients) {
+        socket.emit('boardFull', {
+            roomId,
+            maxClients: roomMaxClients,
+            onlineUsers: existingBoard.sockets.size
+        })
+        const disconnectTimer = setTimeout(() => {
+            socket.disconnect(true)
+        }, 50)
+        if (typeof disconnectTimer.unref === 'function') {
+            disconnectTimer.unref()
+        }
+        return
+    }
+
+    const boardExisted = Boolean(existingBoard)
     const board = ensureBoard(roomId, requestedPrivateBoard)
     const parsedUa = uap(socket.request.headers['user-agent'])
     const user = {

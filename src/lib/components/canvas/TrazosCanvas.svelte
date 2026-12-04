@@ -27,7 +27,7 @@
         prevGesture,
         reset
     } from '$lib/stores/boardStore';
-    import { clientConnect, deleteLayer as emitDeleteLayer, id, socket } from '$lib/stores/socketStore';
+    import { boardFull, clientConnect, deleteLayer as emitDeleteLayer, id, socket } from '$lib/stores/socketStore';
     import { loadCanvasUsername } from '$lib/stores/usernameStore';
     import { languageStore } from '$lib/stores/languageStore';
     import { createDragBatcher } from '$lib/utils/dragBatcher';
@@ -77,7 +77,7 @@
     }
 
     function handleKeyDown(event) {
-        if ($openModals > 0) return;
+        if ($openModals > 0 || $boardFull) return;
         const activeTag = document.activeElement?.tagName;
         if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) || document.activeElement?.isContentEditable) {
             return;
@@ -146,6 +146,7 @@
     }
 
     function handleSocketConnect() {
+        if ($boardFull) return;
         const storedUsername = loadCanvasUsername();
         clientConnect(storedUsername, { sinceSeq: lastSeenSeq });
     }
@@ -616,7 +617,7 @@
     }
 
     function gestureStart(p5, event) {
-        if ($openModals > 0) return;
+        if ($openModals > 0 || $boardFull) return;
         if (!isCanvasInteractionTarget(event)) return;
 
         dragBatcher.flush();
@@ -664,7 +665,7 @@
     }
 
     function gestureDrag(p5) {
-        if ($openModals > 0) return;
+        if ($openModals > 0 || $boardFull) return;
         if (!$currentGesture) return;
 
         const nowMs = p5.millis();
@@ -685,7 +686,7 @@
     }
 
     function gestureFinish(p5) {
-        if ($openModals > 0) return;
+        if ($openModals > 0 || $boardFull) return;
         if (!$currentGesture) return;
 
         dragBatcher.flush();
